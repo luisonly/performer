@@ -4,6 +4,7 @@
 #include "UnitTest.h"
 
 #include "apps/sequencer/SequencerApp.h"
+#include "apps/sequencer/ui/Key.h"
 
 #include "sim/Simulator.h"
 
@@ -1055,6 +1056,266 @@ UNIT_TEST("MuxEngine") {
         }
         h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
         h.simulator->wait(10);
+    }
+
+    //----------------------------------------
+    // Manual freeze (doc/MANUAL_FREEZE_SPEC.md): driven through the simulated front panel
+    //----------------------------------------
+
+    auto button = [] (Harness &h, int key, bool pressed) {
+        h.simulator->setButton(key, pressed);
+        h.simulator->wait(5);
+    };
+    auto showPage = [&button] (Harness &h, int pageKey) {
+        // two page presses within 300 ms are a double press (opens a context menu)
+        h.simulator->wait(400);
+        button(h, Key::Page, true);
+        button(h, pageKey, true);
+        button(h, pageKey, false);
+        button(h, Key::Page, false);
+        h.simulator->wait(20);
+    };
+    auto encoderButton = [] (Harness &h, bool pressed) {
+        h.simulator->setEncoder(pressed);
+        h.simulator->wait(5);
+    };
+
+    // run with the encoder held from tick `from` to tick `to` on the current page, record freeze edges and track 0 steps
+    struct ManualRun {
+        std::vector<uint32_t> rises, falls;
+        std::vector<std::pair<uint32_t, int>> steps;
+        std::vector<uint32_t> gates;
+        int stepAt(uint32_t tick) const {
+            int step = -1;
+            for (const auto &s : steps) if (s.first <= tick) step = s.second;
+            return step;
+        }
+    };
+    auto manualRun = [] (Harness &h, uint32_t from, uint32_t to, uint32_t until, std::function<void(uint32_t)> extra = nullptr) {
+        ManualRun result;
+        bool last = false;
+        int lastStep = -2;
+        GateRecorder g { 0 };
+        h.run(until, [&] (uint32_t tick) {
+            if (tick == from) h.simulator->setEncoder(true);
+            if (tick == to) h.simulator->setEncoder(false);
+            if (extra) extra(tick);
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !last) result.rises.push_back(tick);
+            if (!frozen && last) result.falls.push_back(tick);
+            last = frozen;
+            int step = h.trackEngine(0).as<NoteTrackEngine>().currentStep();
+            if (step != lastStep) result.steps.push_back({ tick, step });
+            lastStep = step;
+            g.observe(h, tick);
+        });
+        result.gates = g.rises;
+        return result;
+    };
+
+    CASE("manual freeze: holding the encoder on the Freeze / Clock Speed page freezes, freeze note goes out") {
+        for (int pageKey : { int(Key::Track6), int(Key::Track5) }) {
+            Harness &h = midiHarness();
+            showPage(h, pageKey);
+            h.midi.events.clear();
+
+            auto run = manualRun(h, 100, 300, 500);
+            expectEqual(run.rises.size(), size_t(1));
+            expectEqual(run.falls.size(), size_t(1));
+            if (run.rises.size() == 1 && run.falls.size() == 1) {
+                printf("manual freeze on page key %d: on at %u, off at %u\n", pageKey, run.rises[0], run.falls[0]);
+                expectTrue(run.rises[0] >= 100 && run.rises[0] <= 104);
+                expectTrue(run.falls[0] >= 300 && run.falls[0] <= 304);
+                auto ons = h.midi.ticks(true, FreezeNote);
+                auto offs = h.midi.ticks(false, FreezeNote);
+                expectEqual(ons.size(), size_t(1));
+                expectEqual(offs.size(), size_t(1));
+                if (ons.size() == 1 && offs.size() == 1) {
+                    expectEqual(ons[0], run.rises[0]);
+                    expectEqual(offs[0], run.falls[0]);
+                }
+            }
+            // track holds while frozen (gates keep retriggering), continues after release
+            expectEqual(run.stepAt(290), run.stepAt(150));
+            size_t retriggers = 0;
+            for (auto t : run.gates) if (t > 150 && t < 290) ++retriggers;
+            expectTrue(retriggers >= 2);
+            expectTrue(run.stepAt(400) != run.stepAt(290));
+            expectFalse(h.engine().muxEngine().manualFreeze());
+        }
+        showPage(harness(), PageKeyMap::Track);
+    }
+
+    CASE("manual freeze: not on other pages, not with a step held (probability editing as before), not in menus") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+
+        // other page (routing page, where the encoder press toggles list editing as before): no manual freeze
+        showPage(h, PageKeyMap::Routing);
+        auto run = manualRun(h, 100, 300, 400);
+        expectEqual(run.rises.size(), size_t(0));
+
+        // freeze page, step 5 held: encoder press does not freeze, turning sets its probability, no toggle on release
+        showPage(h, Key::Track6);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        bool steps5 = freeze.step(5);
+        bool frozenSeen = false;
+        h.run(300, [&] (uint32_t tick) {
+            if (tick == 50) h.simulator->setButton(Key::Step5, true);
+            if (tick == 60) h.simulator->setEncoder(true);
+            if (tick == 70) h.simulator->rotateEncoder(-1);
+            if (tick == 80) h.simulator->setEncoder(false);
+            if (tick == 90) h.simulator->setButton(Key::Step5, false);
+            if (h.engine().muxEngine().manualFreeze()) frozenSeen = true;
+        });
+        expectFalse(frozenSeen);
+        expectEqual(freeze.probability(5), MuxFreezeSequence::Probability::Max - 1);
+        expectEqual(freeze.step(5), steps5);
+        freeze.setProbability(5, MuxFreezeSequence::Probability::Max);
+
+        // context menu open (page + shift held): the encoder goes to the menu
+        frozenSeen = false;
+        h.run(300, [&] (uint32_t tick) {
+            if (tick == 50) { h.simulator->setButton(Key::Page, true); }
+            if (tick == 55) { h.simulator->setButton(Key::Shift, true); }
+            if (tick == 70) h.simulator->setEncoder(true);
+            if (tick == 120) h.simulator->setEncoder(false);
+            if (tick == 140) { h.simulator->setButton(Key::Shift, false); h.simulator->setButton(Key::Page, false); }
+            if (h.engine().muxEngine().manualFreeze()) frozenSeen = true;
+        });
+        expectFalse(frozenSeen);
+
+        // quick edit open (page + S9 held): the encoder goes to the settings
+        frozenSeen = false;
+        h.run(300, [&] (uint32_t tick) {
+            if (tick == 50) h.simulator->setButton(Key::Page, true);
+            if (tick == 55) h.simulator->setButton(Key::Step8, true);
+            if (tick == 70) h.simulator->setEncoder(true);
+            if (tick == 120) h.simulator->setEncoder(false);
+            if (tick == 140) { h.simulator->setButton(Key::Step8, false); h.simulator->setButton(Key::Page, false); }
+            if (h.engine().muxEngine().manualFreeze()) frozenSeen = true;
+        });
+        expectFalse(frozenSeen);
+        h.simulator->wait(50);
+        showPage(h, PageKeyMap::Track);
+    }
+
+    CASE("manual freeze: switching page or stopping the transport while holding ends it; stopped: ignored") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        showPage(h, Key::Track6);
+
+        // switch page while holding the encoder
+        std::vector<bool> samples;
+        h.run(400, [&] (uint32_t tick) {
+            if (tick == 100) h.simulator->setEncoder(true);
+            if (tick == 150) samples.push_back(h.engine().muxEngine().frozen());
+            if (tick == 200) { h.simulator->setButton(Key::Page, true); h.simulator->setButton(PageKeyMap::Track, true); }
+            if (tick == 210) { h.simulator->setButton(PageKeyMap::Track, false); h.simulator->setButton(Key::Page, false); }
+            if (tick == 250) samples.push_back(h.engine().muxEngine().frozen());
+            if (tick == 300) h.simulator->setEncoder(false);
+        });
+        expectEqual(samples.size(), size_t(2));
+        if (samples.size() == 2) {
+            expectTrue(samples[0]);
+            expectFalse(samples[1]);
+        }
+
+        // transport stop while holding: ends, stays off after a restart while still held
+        showPage(h, Key::Track6);
+        h.run(200, [&] (uint32_t tick) { if (tick == 100) h.simulator->setEncoder(true); });
+        // run() stops the transport at its end
+        expectFalse(h.engine().muxEngine().manualFreeze());
+        bool frozenSeen = false;
+        h.run(200, [&] (uint32_t) { if (h.engine().muxEngine().frozen()) frozenSeen = true; });
+        expectFalse(frozenSeen);
+        encoderButton(h, false);
+
+        // pressed while stopped: ignored
+        encoderButton(h, true);
+        expectFalse(h.engine().muxEngine().manualFreeze());
+        encoderButton(h, false);
+        showPage(h, PageKeyMap::Track);
+    }
+
+    CASE("manual freeze: released while the freeze sequence is frozen, freeze stays on until that step ends") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(48);  // 1/4 steps
+        freeze.setLastStep(3);
+        freeze.setStep(1, true); // frozen 192 - 383
+        showPage(h, Key::Track6);
+
+        auto run = manualRun(h, 100, 250, 500);
+        expectEqual(run.rises.size(), size_t(1));
+        expectEqual(run.falls.size(), size_t(1));
+        if (run.rises.size() == 1 && run.falls.size() == 1) {
+            expectTrue(run.rises[0] >= 100 && run.rises[0] <= 104);
+            expectEqual(run.falls[0], 384u);
+        }
+        showPage(h, PageKeyMap::Track);
+    }
+
+    CASE("manual freeze: freeze mux clk holds the clock speed sequence") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setDivisor(12);
+        clock.setLastStep(15);
+        clock.setFreezeMuxClk(true);
+        showPage(h, Key::Track5);
+
+        int clockAt150 = -1, clockAt290 = -1, clockAt400 = -1;
+        manualRun(h, 100, 300, 450, [&] (uint32_t tick) {
+            if (tick == 150) clockAt150 = h.engine().muxEngine().clockStep();
+            if (tick == 290) clockAt290 = h.engine().muxEngine().clockStep();
+            if (tick == 400) clockAt400 = h.engine().muxEngine().clockStep();
+        });
+        expectEqual(clockAt290, clockAt150);
+        expectTrue(clockAt400 != clockAt290);
+        showPage(h, PageKeyMap::Track);
+    }
+
+    CASE("manual freeze in MuxSlave: forces freeze on top of the received notes, the slave sends nothing") {
+        Harness &h = midiHarness();
+        // master: no freeze
+        h.run(600, [] (uint32_t) {});
+        auto feed = h.midi.events;
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+        showPage(h, Key::Track6);
+        h.midi.events.clear();
+
+        std::vector<uint32_t> rises, falls;
+        bool last = false;
+        int stepAt200 = -1, stepAt390 = -1, stepAt550 = -1;
+        h.runSlave(feed, 600, [&] (uint32_t tick) {
+            if (tick == 150) h.simulator->setEncoder(true);
+            if (tick == 400) h.simulator->setEncoder(false);
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !last) rises.push_back(tick);
+            if (!frozen && last) falls.push_back(tick);
+            last = frozen;
+            int step = h.trackEngine(0).as<NoteTrackEngine>().currentStep();
+            if (tick == 200) stepAt200 = step;
+            if (tick == 390) stepAt390 = step;
+            if (tick == 550) stepAt550 = step;
+        });
+        expectEqual(rises.size(), size_t(1));
+        expectEqual(falls.size(), size_t(1));
+        expectEqual(stepAt390, stepAt200);
+        expectTrue(stepAt550 != stepAt390);
+        expectEqual(h.midi.ticks(true, FreezeNote).size(), size_t(0));
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+        showPage(h, PageKeyMap::Track);
     }
 
     //----------------------------------------

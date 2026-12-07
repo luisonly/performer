@@ -23,6 +23,7 @@ void MuxEngine::reset() {
 }
 
 void MuxEngine::stop() {
+    _manualFreeze = false;
     allNotesOff();
     _lastFrozen = false;
     if (remote()) {
@@ -117,11 +118,11 @@ int MuxEngine::clockValue() const {
 
 bool MuxEngine::frozen() const {
     if (remote()) {
-        // the last freeze state received, applied while clock notes arrive
-        return _remoteFrozen && !_remoteTimedOut;
+        // the last freeze state received, applied while clock notes arrive; manual freeze on top
+        return (_remoteFrozen && !_remoteTimedOut) || _manualFreeze;
     }
-    // a Mux Freeze route above its threshold forces freeze, ignoring the freeze probability
-    if (_routeFreeze) {
+    // a Mux Freeze route above its threshold or manual freeze forces freeze, ignoring the freeze probability
+    if (_routeFreeze || _manualFreeze) {
         return true;
     }
     int step = _freezeState.step();

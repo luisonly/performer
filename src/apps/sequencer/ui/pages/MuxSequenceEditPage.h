@@ -13,6 +13,7 @@
 //   sets their probability instead (doc/GATE_FREEZE_SPEC.md, 2), shift + steps selects steps to edit together
 // Both: 64 steps in sections of 16 (left/right), playing step shown, settings via quick edit (page + steps 9-13);
 // clock speed page: page + step 14 edits the mux section's reset measure (per project), page + step 15 freeze mux clk.
+// Both: holding the encoder (no step button held, transport running) forces freeze while held (manual freeze).
 // Edits the mux sequences of the selected (edit) pattern; the mux section plays track 1's pattern.
 class MuxSequenceEditPage : public BasePage {
 public:
@@ -67,4 +68,9 @@ private:
     StepSelection<CONFIG_STEP_COUNT> _stepSelection;
     // freeze: steps pressed without shift, toggled on release unless the encoder edited their probability
     std::bitset<CONFIG_STEP_COUNT> _pendingToggle;
+
+    // manual freeze (doc/MANUAL_FREEZE_SPEC.md): held encoder, no step button held, transport running
+    bool anyStepKeyHeld() const;
+    void releaseManualFreeze();
+    bool _manualFreezeHeld = false;
 };

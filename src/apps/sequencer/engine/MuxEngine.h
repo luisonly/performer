@@ -71,8 +71,15 @@ public:
     }
     int routeClockValue() const { return _routeClockValue; }
     bool routeFreeze() const { return _routeFreeze; }
-    // true while the freeze sequence's current step is on and its probability roll succeeded
-    // (MuxSlave: while the freeze note is held, the slave never rolls)
+
+    // manual freeze (doc/MANUAL_FREEZE_SPEC.md): held encoder on the mux pages, set by the UI.
+    // Forces freeze on top of every other source, also in MuxSlave (on top of the received freeze note).
+    // Transport stop ends it.
+    void setManualFreeze(bool on) { _manualFreeze = on; }
+    bool manualFreeze() const { return _manualFreeze; }
+    // true while the freeze sequence's current step is on and its probability roll succeeded, a Mux Freeze
+    // route is above its threshold, or manual freeze is held (MuxSlave: while the freeze note is held, the
+    // slave never rolls, or manual freeze is held)
     bool frozen() const;
 
     // track step interval in engine ticks for the given mux div
@@ -124,6 +131,7 @@ private:
     // routing overrides
     int _routeClockValue = 0;
     bool _routeFreeze = false;
+    volatile bool _manualFreeze = false;
     Random _rng;
 
     // pulse clock for midi out (mux div 1), restarts on transport start and mux reset

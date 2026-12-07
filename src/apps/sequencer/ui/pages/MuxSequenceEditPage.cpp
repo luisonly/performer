@@ -91,6 +91,24 @@ void MuxSequenceEditPage::enter() {
 }
 
 void MuxSequenceEditPage::exit() {
+    // switching page while holding the encoder ends manual freeze
+    releaseManualFreeze();
+}
+
+bool MuxSequenceEditPage::anyStepKeyHeld() const {
+    for (int i = 0; i < StepCount; ++i) {
+        if (globalKeyState()[Key::Step0 + i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MuxSequenceEditPage::releaseManualFreeze() {
+    if (_manualFreezeHeld) {
+        _manualFreezeHeld = false;
+        _engine.muxEngine().setManualFreeze(false);
+    }
 }
 
 void MuxSequenceEditPage::draw(Canvas &canvas) {
@@ -120,7 +138,18 @@ void MuxSequenceEditPage::draw(Canvas &canvas) {
     } else if (_engine.muxEngine().pattern() != editPattern()) {
         str("EDIT P%d", editPattern() + 1);
     }
-    WindowPainter::drawActiveFunction(canvas, str);
+    if (_manualFreezeHeld) {
+        // manual freeze: inverted FREEZE in the header, takes priority over the status
+        canvas.setFont(Font::Tiny);
+        canvas.setBlendMode(BlendMode::Set);
+        int w = canvas.textWidth("FREEZE");
+        canvas.setColor(Color::Bright);
+        canvas.fillRect(127, 0, w + 6, 9);
+        canvas.setColor(Color::None);
+        canvas.drawText(130, 8 - 2, "FREEZE");
+    } else {
+        WindowPainter::drawActiveFunction(canvas, str);
+    }
     WindowPainter::drawFooter(canvas);
 
     const auto &seq = sequence();
@@ -153,10 +182,16 @@ void MuxSequenceEditPage::draw(Canvas &canvas) {
         FixedStringBuilder<8> indexStr("%d", stepIndex + 1);
         canvas.drawText(x + (stepWidth - canvas.textWidth(indexStr) + 1) / 2, IndexY, indexStr);
 
-        // playing step
+        // playing step; on the freeze page a frozen playing step (any freeze source) gets a taller marker
+        // and an outline, so an override (cv route, manual freeze) shows even on an off step
         if (stepIndex == playing) {
             canvas.setColor(Color::Bright);
-            canvas.fillRect(x + 2, PlayingY, stepWidth - 4, 2);
+            if (_kind == Kind::Freeze && _engine.muxEngine().frozen()) {
+                canvas.fillRect(x + 1, PlayingY - 1, stepWidth - 2, 4);
+                canvas.drawRect(x + 1, BarY - 8, stepWidth - 2, BarHeight + 10);
+            } else {
+                canvas.fillRect(x + 2, PlayingY, stepWidth - 4, 2);
+            }
         }
     }
 
@@ -221,6 +256,13 @@ void MuxSequenceEditPage::drawFreezeSteps(Canvas &canvas, int playing) {
 }
 
 void MuxSequenceEditPage::updateLeds(Leds &leds) {
+    // manual freeze can never stay on: it ends when the encoder is up (release seen by another page),
+    // another page is on top (settings, context menu) or the transport stopped
+    if (_manualFreezeHeld &&
+        (!globalKeyState()[Key::Encoder] || _manager.top() != this || !_engine.state().running())) {
+        releaseManualFreeze();
+    }
+
     const int playing = playingStep();
     const auto &seq = sequence();
 
@@ -254,6 +296,15 @@ void MuxSequenceEditPage::updateLeds(Leds &leds) {
 
 void MuxSequenceEditPage::keyDown(KeyEvent &event) {
     const auto &key = event.key();
+    // manual freeze: encoder held with no step button held, while the transport runs (stopped: ignored)
+    if (key.isEncoder() && !key.pageModifier()) {
+        if (_engine.state().running() && !anyStepKeyHeld()) {
+            _manualFreezeHeld = true;
+            _engine.muxEngine().setManualFreeze(true);
+        }
+        event.consume();
+        return;
+    }
     if (_kind == Kind::Freeze && key.isStep() && !key.pageModifier() && !key.shiftModifier()) {
         _pendingToggle.set(stepOffset() + key.step());
     }
@@ -262,6 +313,11 @@ void MuxSequenceEditPage::keyDown(KeyEvent &event) {
 
 void MuxSequenceEditPage::keyUp(KeyEvent &event) {
     const auto &key = event.key();
+    if (key.isEncoder()) {
+        releaseManualFreeze();
+        event.consume();
+        return;
+    }
     if (_kind == Kind::Freeze && key.isStep()) {
         int stepIndex = stepOffset() + key.step();
         if (_pendingToggle[stepIndex]) {
