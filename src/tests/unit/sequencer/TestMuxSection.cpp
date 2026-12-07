@@ -50,6 +50,79 @@ UNIT_TEST("MuxSection") {
         expectFalse(mux.freezeSequence(0).step(63));
     }
 
+    CASE("freeze probability: default 100%, per step, round trip, version 41 loads 100%") {
+        MuxFreezeSequence freeze;
+        freeze.clear();
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+            expectEqual(freeze.probability(s), MuxFreezeSequence::Probability::Max);
+        }
+        expectEqual(MuxFreezeSequence::Probability::Max, NoteSequence::GateProbability::Max);
+
+        // neighbouring steps share a byte but are independent
+        freeze.setProbability(10, 7);
+        freeze.setProbability(11, 0);
+        freeze.setProbability(63, 20);
+        expectEqual(freeze.probability(10), 7);
+        expectEqual(freeze.probability(11), 0);
+        expectEqual(freeze.probability(12), MuxFreezeSequence::Probability::Max);
+        expectEqual(freeze.probability(63), MuxFreezeSequence::Probability::Max);
+        freeze.editProbability(11, -1);
+        expectEqual(freeze.probability(11), 0);
+        freeze.editProbability(10, 1);
+        expectEqual(freeze.probability(10), 8);
+
+        FixedStringBuilder<16> str;
+        MuxFreezeSequence::printProbability(str, 15);
+        expectEqual((const char *)str, "100.0%");
+
+        // round trip at the latest version
+        freeze.setStep(10, true);
+        {
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+            freeze.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+            MuxFreezeSequence b;
+            b.clear();
+            b.setProbability(10, 1);
+            b.read(reader);
+            expectTrue(b.step(10));
+            expectEqual(b.probability(10), 8);
+            expectEqual(b.probability(11), 0);
+            expectEqual(b.probability(12), MuxFreezeSequence::Probability::Max);
+        }
+
+        // Version41 layout: settings and the step mask only
+        {
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Version41);
+            writer.write(uint16_t(12));         // divisor
+            writer.write(uint8_t(0));           // reset measure
+            writer.write(Types::RunMode::Forward);
+            writer.write(uint8_t(0));           // first step
+            writer.write(uint8_t(15));          // last step
+            writer.write(uint64_t(1) << 5);     // steps
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Version41);
+            MuxFreezeSequence b;
+            b.clear();
+            b.setProbability(5, 3);
+            b.read(reader);
+            expectTrue(b.step(5));
+            for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+                expectEqual(b.probability(s), MuxFreezeSequence::Probability::Max);
+            }
+        }
+
+        // clearing the steps (page INIT) resets the probabilities
+        freeze.clearSteps();
+        expectFalse(freeze.step(10));
+        expectEqual(freeze.probability(10), MuxFreezeSequence::Probability::Max);
+    }
+
     CASE("new project tracks follow the mux") {
         projectARef().clear();
         for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {

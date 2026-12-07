@@ -14,6 +14,7 @@ MuxEngine::MuxEngine(Engine &engine, Model &model) :
 void MuxEngine::reset() {
     _clockState.reset();
     _freezeState.reset();
+    _freezeRollPassed = false;
     _pulseCounter = 0;
     _pulseStarted = false;
     _lastFrozen = false;
@@ -42,7 +43,13 @@ bool MuxEngine::tick(uint32_t tick) {
     bool muxReset = muxResetDivisor != 0 && sequenceTick == 0;
 
     tickSequence(_clockState, clockSequence(), sequenceTick);
-    tickSequence(_freezeState, freezeSequence(), sequenceTick);
+    if (tickSequence(_freezeState, freezeSequence(), sequenceTick)) {
+        // roll once on arrival, the result holds for the whole step (doc/GATE_FREEZE_SPEC.md, 2)
+        const auto &sequence = freezeSequence();
+        int step = _freezeState.step();
+        int probability = (step >= 0 && step < CONFIG_STEP_COUNT) ? sequence.probability(step) : MuxFreezeSequence::Probability::Max;
+        _freezeRollPassed = int(_rng.nextRange(MuxFreezeSequence::Probability::Range)) <= probability;
+    }
 
     if (muxReset) {
         _pulseStarted = false;
@@ -55,7 +62,7 @@ bool MuxEngine::tick(uint32_t tick) {
 
 // same stepping as an aligned track sequence: own divisor, run mode and reset measure
 template<typename Sequence>
-void MuxEngine::tickSequence(SequenceState &state, const Sequence &sequence, uint32_t tick) {
+bool MuxEngine::tickSequence(SequenceState &state, const Sequence &sequence, uint32_t tick) {
     uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
     uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
     uint32_t relativeTick = resetDivisor == 0 ? tick : tick % resetDivisor;
@@ -66,7 +73,9 @@ void MuxEngine::tickSequence(SequenceState &state, const Sequence &sequence, uin
 
     if (relativeTick % divisor == 0) {
         state.advanceAligned(relativeTick / divisor, sequence.runMode(), sequence.firstStep(), sequence.lastStep(), _rng);
+        return true;
     }
+    return false;
 }
 
 int MuxEngine::clockValue() const {
@@ -88,7 +97,7 @@ bool MuxEngine::frozen() const {
     if (step < 0 || step >= CONFIG_STEP_COUNT) {
         return false;
     }
-    return freezeSequence().step(step);
+    return freezeSequence().step(step) && _freezeRollPassed;
 }
 
 //----------------------------------------

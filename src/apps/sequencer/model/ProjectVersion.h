@@ -122,6 +122,9 @@ enum ProjectVersion {
     // added ClockSetup::Mode::MuxSlave
     Version41 = 41,
 
+    // added MuxFreezeSequence probabilities
+    Version42 = 42,
+
 
     // automatically derive latest version
     Last,

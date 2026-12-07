@@ -9,7 +9,8 @@
 
 // Edit page for one of the mux section's sequences (see doc/mux section spec.md, section 7).
 // - Clock: step buttons select steps, the encoder edits the clock value (1-96, shift jumps between musical values)
-// - Freeze: step buttons toggle steps on/off
+// - Freeze: tapping a step button toggles it on/off (on release); holding steps and turning the encoder
+//   sets their probability instead (doc/GATE_FREEZE_SPEC.md, 2), shift + steps selects steps to edit together
 // Both: 64 steps in sections of 16 (left/right), playing step shown, settings via quick edit (page + steps 9-13);
 // clock speed page: page + step 14 edits the mux section's reset measure (per project).
 // Edits the mux sequences of the selected (edit) pattern; the mux section plays track 1's pattern.
@@ -64,4 +65,6 @@ private:
 
     MuxSequenceListModel _listModel;
     StepSelection<CONFIG_STEP_COUNT> _stepSelection;
+    // freeze: steps pressed without shift, toggled on release unless the encoder edited their probability
+    std::bitset<CONFIG_STEP_COUNT> _pendingToggle;
 };

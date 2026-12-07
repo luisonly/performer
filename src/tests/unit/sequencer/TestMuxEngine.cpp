@@ -7,6 +7,7 @@
 
 #include "sim/Simulator.h"
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -460,6 +461,62 @@ UNIT_TEST("MuxEngine") {
             }
             expectEqual(released.size(), size_t(0));
         }
+    }
+
+    //----------------------------------------
+    // Freeze probability (doc/GATE_FREEZE_SPEC.md, 2)
+    //----------------------------------------
+
+    // single freeze step looping at 1/16: returns, per freeze step, whether it froze. Fails if the freeze
+    // state changes inside a step (the roll must hold for the whole step).
+    auto freezeRolls = [] (Harness &h, int probability, int steps, bool stepOn = true) {
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setLastStep(0);
+        freeze.setStep(0, stepOn);
+        freeze.setProbability(0, probability);
+        h.simulator->wait(10);
+
+        std::vector<bool> rolls;
+        bool stable = true;
+        h.run(uint32_t(steps) * Sixteenth - 1, [&] (uint32_t tick) {
+            bool frozen = h.engine().muxEngine().frozen();
+            if (tick % Sixteenth == 0) {
+                rolls.push_back(frozen);
+            } else if (!rolls.empty() && frozen != rolls.back()) {
+                stable = false;
+            }
+        });
+        expectTrue(stable);
+        return rolls;
+    };
+
+    CASE("freeze probability 100% always freezes, step off never freezes") {
+        Harness &h = harness();
+        auto rolls = freezeRolls(h, MuxFreezeSequence::Probability::Max, 64);
+        expectEqual(rolls.size(), size_t(64));
+        for (bool r : rolls) expectTrue(r);
+
+        rolls = freezeRolls(h, MuxFreezeSequence::Probability::Max, 64, false);
+        for (bool r : rolls) expectFalse(r);
+    }
+
+    CASE("freeze probability 50%: about half the passes freeze, the roll holds for the whole step") {
+        Harness &h = harness();
+        // 7 = 8 of 16 rolls, shown as 46.7% (same scale as gate probability)
+        auto rolls = freezeRolls(h, 7, 400);
+        size_t frozen = std::count(rolls.begin(), rolls.end(), true);
+        printf("freeze probability 7: %zu of %zu steps frozen\n", frozen, rolls.size());
+        expectTrue(frozen > rolls.size() * 35 / 100 && frozen < rolls.size() * 65 / 100);
+    }
+
+    CASE("freeze probability 0 still freezes about 1 in 16 (copies gate probability)") {
+        Harness &h = harness();
+        auto rolls = freezeRolls(h, 0, 400);
+        size_t frozen = std::count(rolls.begin(), rolls.end(), true);
+        printf("freeze probability 0: %zu of %zu steps frozen\n", frozen, rolls.size());
+        expectTrue(frozen > 0 && frozen < rolls.size() * 15 / 100);
     }
 
     //----------------------------------------
@@ -941,6 +998,54 @@ UNIT_TEST("MuxEngine") {
         expectFalse(h.engine().muxEngine().frozen());
         expectFalse(h.trackEngine(0).gateOutput(0));
 
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave follows the master's freeze probability rolls, never rolls itself") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setLastStep(0);
+        freeze.setStep(0, true);
+        freeze.setProbability(0, 7);
+
+        // master
+        std::vector<uint32_t> masterRises, masterFalls;
+        bool last = false;
+        h.run(Sixteenth * 64, [&] (uint32_t tick) {
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !last) masterRises.push_back(tick);
+            if (!frozen && last) masterFalls.push_back(tick);
+            last = frozen;
+        });
+        auto feed = h.midi.events;
+        expectTrue(masterRises.size() >= 4);
+        expectEqual(h.midi.ticks(true, FreezeNote).size(), masterRises.size());
+
+        // slave: its own freeze step at 100% would always freeze if it rolled or ran locally
+        freeze.setProbability(0, MuxFreezeSequence::Probability::Max);
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+
+        std::vector<uint32_t> slaveRises, slaveFalls;
+        last = false;
+        h.runSlave(feed, Sixteenth * 64, [&] (uint32_t tick) {
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !last) slaveRises.push_back(tick);
+            if (!frozen && last) slaveFalls.push_back(tick);
+            last = frozen;
+        }, 0xffffffff, false);
+
+        expectEqual(slaveRises.size(), masterRises.size());
+        for (size_t i = 0; i < slaveRises.size() && i < masterRises.size(); ++i) {
+            expectTrue(slaveRises[i] >= masterRises[i] && slaveRises[i] <= masterRises[i] + 3);
+        }
+        for (size_t i = 0; i < slaveFalls.size() && i < masterFalls.size(); ++i) {
+            expectTrue(slaveFalls[i] >= masterFalls[i] && slaveFalls[i] <= masterFalls[i] + 3);
+        }
+
+        h.simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(10);
         h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
         h.simulator->wait(10);
     }

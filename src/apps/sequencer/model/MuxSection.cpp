@@ -117,14 +117,30 @@ void MuxFreezeSequence::clear() {
     clearSteps();
 }
 
+void MuxFreezeSequence::clearSteps() {
+    _steps = 0;
+    for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+        setProbability(i, Probability::Max);
+    }
+}
+
 void MuxFreezeSequence::write(VersionedSerializedWriter &writer) const {
     writeSettings(writer);
     writer.write(_steps);
+    writeArray(writer, _probabilities);
 }
 
 void MuxFreezeSequence::read(VersionedSerializedReader &reader) {
     readSettings(reader);
     reader.read(_steps);
+    // added in Version42, older projects load with 100% on every step
+    if (reader.dataVersion() >= ProjectVersion::Version42) {
+        readArray(reader, _probabilities);
+    } else {
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+            setProbability(i, Probability::Max);
+        }
+    }
 }
 
 //----------------------------------------

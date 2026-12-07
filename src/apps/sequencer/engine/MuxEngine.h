@@ -61,7 +61,8 @@ public:
 
     // current clock speed value in mux units (1/96 note)
     int clockValue() const;
-    // true while the freeze sequence's current step is on (MuxSlave: while the freeze note is held)
+    // true while the freeze sequence's current step is on and its probability roll succeeded
+    // (MuxSlave: while the freeze note is held, the slave never rolls)
     bool frozen() const;
 
     // track step interval in engine ticks for the given mux div
@@ -84,8 +85,9 @@ private:
     const MuxClockSequence &clockSequence() const { return _model.project().muxSection().clockSequence(pattern()); }
     const MuxFreezeSequence &freezeSequence() const { return _model.project().muxSection().freezeSequence(pattern()); }
 
+    // returns true if the sequence arrived on a step on this tick
     template<typename Sequence>
-    void tickSequence(SequenceState &state, const Sequence &sequence, uint32_t tick);
+    bool tickSequence(SequenceState &state, const Sequence &sequence, uint32_t tick);
 
     // mux midi out
     bool sendEnabled() const;
@@ -105,6 +107,8 @@ private:
 
     SequenceState _clockState;
     SequenceState _freezeState;
+    // probability roll of the current freeze step, made once when the freeze sequence arrives on a step
+    bool _freezeRollPassed = false;
     Random _rng;
 
     // pulse clock for midi out (mux div 1), restarts on transport start and mux reset

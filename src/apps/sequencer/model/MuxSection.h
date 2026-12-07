@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Config.h"
+#include "Bitfield.h"
 #include "Types.h"
 #include "Serialize.h"
 #include "ModelUtils.h"
@@ -173,6 +174,10 @@ class MuxFreezeSequence : public MuxSequence {
 public:
     static_assert(CONFIG_STEP_COUNT <= 64, "freeze steps are stored in a 64-bit mask");
 
+    // per step probability, same range and roll as NoteSequence::GateProbability (doc/GATE_FREEZE_SPEC.md, 2):
+    // freezes if rng.nextRange(Probability::Range) <= probability, Max = 100%
+    typedef UnsignedValue<4> Probability;
+
     bool step(int index) const { return (_steps >> index) & 1; }
     void setStep(int index, bool on) {
         if (on) {
@@ -183,14 +188,27 @@ public:
     }
     void toggleStep(int index) { setStep(index, !step(index)); }
 
+    // probability (two steps per byte)
+    int probability(int index) const { return (_probabilities[index / 2] >> ((index % 2) * 4)) & 0xf; }
+    void setProbability(int index, int probability) {
+        int shift = (index % 2) * 4;
+        uint8_t &byte = _probabilities[index / 2];
+        byte = (byte & ~(0xf << shift)) | (Probability::clamp(probability) << shift);
+    }
+    void editProbability(int index, int value) { setProbability(index, probability(index) + value); }
+    static void printProbability(StringBuilder &str, int probability) {
+        str("%.1f%%", 100.f * probability / Probability::Max);
+    }
+
     void clear();
-    void clearSteps() { _steps = 0; }
+    void clearSteps();
 
     void write(VersionedSerializedWriter &writer) const;
     void read(VersionedSerializedReader &reader);
 
 private:
     uint64_t _steps;
+    std::array<uint8_t, CONFIG_STEP_COUNT / 2> _probabilities;
 };
 
 // MIDI sync of the mux section (doc/MUX_MIDI_SYNC_SPEC.md): a master broadcasts clock pulse, reset and freeze

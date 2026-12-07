@@ -8,6 +8,8 @@
 
 #include "core/utils/StringBuilder.h"
 
+#include "os/os.h"
+
 #include <cmath>
 
 enum class ContextAction {
@@ -52,7 +54,11 @@ MuxSequenceEditPage::MuxSequenceEditPage(PageManager &manager, PageContext &cont
     _kind(kind)
 {
     _stepSelection.setStepCompare([this] (int a, int b) {
-        return clockSequence().step(a) == clockSequence().step(b);
+        if (_kind == Kind::Clock) {
+            return clockSequence().step(a) == clockSequence().step(b);
+        }
+        return freezeSequence().step(a) == freezeSequence().step(b) &&
+            freezeSequence().probability(a) == freezeSequence().probability(b);
     });
 }
 
@@ -80,6 +86,7 @@ int MuxSequenceEditPage::playingStep() const {
 
 void MuxSequenceEditPage::enter() {
     _stepSelection.clear();
+    _pendingToggle.reset();
 }
 
 void MuxSequenceEditPage::exit() {
@@ -94,6 +101,12 @@ void MuxSequenceEditPage::draw(Canvas &canvas) {
     FixedStringBuilder<16> str;
     if (_kind == Kind::Clock && _stepSelection.any()) {
         MuxClockSequence::printValue(str, clockSequence().step(_stepSelection.first()));
+        if (_stepSelection.count() > 1) {
+            str("*");
+        }
+    } else if (_kind == Kind::Freeze && _stepSelection.any()) {
+        str("PROB ");
+        MuxFreezeSequence::printProbability(str, freezeSequence().probability(_stepSelection.first()));
         if (_stepSelection.count() > 1) {
             str("*");
         }
@@ -179,12 +192,23 @@ void MuxSequenceEditPage::drawFreezeSteps(Canvas &canvas, int playing) {
         int x = i * stepWidth;
         bool inLoop = stepIndex >= seq.firstStep() && stepIndex <= seq.lastStep();
 
+        // probability: an on step is filled up to its probability (full at 100%),
+        // an off step below 100% shows its level as a line
+        const int h = BarHeight + 6;
+        int probability = seq.probability(stepIndex);
+        int level = std::max(1, (h * (probability + 1)) / MuxFreezeSequence::Probability::Range);
         if (seq.step(stepIndex)) {
             canvas.setColor(stepIndex == playing ? Color::Bright : (inLoop ? Color::Bright : Color::Medium));
-            canvas.fillRect(x + 3, BarY - 6, stepWidth - 6, BarHeight + 6);
+            if (probability < MuxFreezeSequence::Probability::Max) {
+                canvas.drawRect(x + 3, BarY - 6, stepWidth - 6, h);
+            }
+            canvas.fillRect(x + 3, BarY - 6 + h - level, stepWidth - 6, level);
         } else {
             canvas.setColor(inLoop ? Color::Medium : Color::Low);
-            canvas.drawRect(x + 3, BarY - 6, stepWidth - 6, BarHeight + 6);
+            canvas.drawRect(x + 3, BarY - 6, stepWidth - 6, h);
+            if (probability < MuxFreezeSequence::Probability::Max) {
+                canvas.hline(x + 3, BarY - 6 + h - level, stepWidth - 6);
+            }
         }
     }
 }
@@ -200,7 +224,10 @@ void MuxSequenceEditPage::updateLeds(Leds &leds) {
         if (_kind == Kind::Clock) {
             green = stepIndex != playing && (_stepSelection[stepIndex] || (stepIndex >= seq.firstStep() && stepIndex <= seq.lastStep()));
         } else {
-            green = stepIndex != playing && freezeSequence().step(stepIndex);
+            // on steps below 100% blink
+            bool blink = (os::ticks() / os::time::ms(150)) % 2;
+            green = stepIndex != playing && freezeSequence().step(stepIndex) &&
+                (freezeSequence().probability(stepIndex) == MuxFreezeSequence::Probability::Max || blink);
         }
         leds.set(MatrixMap::fromStep(i), red, green);
     }
@@ -219,15 +246,23 @@ void MuxSequenceEditPage::updateLeds(Leds &leds) {
 }
 
 void MuxSequenceEditPage::keyDown(KeyEvent &event) {
-    if (_kind == Kind::Clock) {
-        _stepSelection.keyDown(event, stepOffset());
+    const auto &key = event.key();
+    if (_kind == Kind::Freeze && key.isStep() && !key.pageModifier() && !key.shiftModifier()) {
+        _pendingToggle.set(stepOffset() + key.step());
     }
+    _stepSelection.keyDown(event, stepOffset());
 }
 
 void MuxSequenceEditPage::keyUp(KeyEvent &event) {
-    if (_kind == Kind::Clock) {
-        _stepSelection.keyUp(event, stepOffset());
+    const auto &key = event.key();
+    if (_kind == Kind::Freeze && key.isStep()) {
+        int stepIndex = stepOffset() + key.step();
+        if (_pendingToggle[stepIndex]) {
+            _pendingToggle.reset(stepIndex);
+            freezeSequence().toggleStep(stepIndex);
+        }
     }
+    _stepSelection.keyUp(event, stepOffset());
 }
 
 void MuxSequenceEditPage::keyPress(KeyPressEvent &event) {
@@ -255,10 +290,9 @@ void MuxSequenceEditPage::keyPress(KeyPressEvent &event) {
         return;
     }
 
-    if (_kind == Kind::Clock) {
-        _stepSelection.keyPress(event, stepOffset());
-    } else if (key.isStep() && !key.shiftModifier()) {
-        freezeSequence().toggleStep(stepOffset() + key.step());
+    // freeze steps toggle on release (keyUp), so holding a step can edit its probability instead
+    _stepSelection.keyPress(event, stepOffset());
+    if (_kind == Kind::Freeze && key.isStep()) {
         event.consume();
     }
 
@@ -273,7 +307,20 @@ void MuxSequenceEditPage::keyPress(KeyPressEvent &event) {
 }
 
 void MuxSequenceEditPage::encoder(EncoderEvent &event) {
-    if (_kind != Kind::Clock || !_stepSelection.any()) {
+    if (!_stepSelection.any()) {
+        return;
+    }
+
+    if (_kind == Kind::Freeze) {
+        // held / selected steps: edit probability, the held steps no longer toggle on release
+        auto &seq = freezeSequence();
+        for (size_t stepIndex = 0; stepIndex < CONFIG_STEP_COUNT; ++stepIndex) {
+            if (_stepSelection[stepIndex]) {
+                seq.editProbability(stepIndex, event.value());
+            }
+        }
+        _pendingToggle.reset();
+        event.consume();
         return;
     }
 
