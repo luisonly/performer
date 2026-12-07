@@ -34,7 +34,7 @@ struct MidiRecorder : public sim::TargetOutputHandler {
     }
 
     // ticks of note on / off of a note on a channel and port
-    std::vector<uint32_t> ticks(bool on, int note, int channel = 13, int port = 0) const {
+    std::vector<uint32_t> ticks(bool on, int note, int channel = 14, int port = 0) const {
         std::vector<uint32_t> result;
         for (const auto &e : events) {
             if (e.port == port && e.message.channel() == channel && e.message.note() == note &&
@@ -466,15 +466,29 @@ UNIT_TEST("MuxEngine") {
     // Mux MIDI sync: sending (doc/MUX_MIDI_SYNC_SPEC.md, 2 and 3)
     //----------------------------------------
 
-    CASE("mux midi out is off by default") {
-        Harness &h = harness();
-        h.project().clear();
-        h.setupNoteTracks();
-        h.simulator->wait(10);
-        h.midi.events.clear();
-        h.run(Sixteenth * 4, [] (uint32_t) {});
-        expectEqual(h.midi.ticks(true, ClockNote).size(), size_t(0));
-        expectEqual(h.midi.noteMessages(), size_t(0));
+    CASE("mux midi out is on by default (channel 15), silent when turned off") {
+        // default on (doc/GATE_FREEZE_SPEC.md, 4): clock notes on channel 15
+        {
+            Harness &h = harness();
+            h.project().clear();
+            h.setupNoteTracks();
+            h.simulator->wait(10);
+            h.midi.events.clear();
+            h.run(Sixteenth * 4, [] (uint32_t) {});
+            expectTrue(h.midi.ticks(true, ClockNote, 14).size() >= 4);
+        }
+        // turned off: nothing is sent
+        {
+            Harness &h = harness();
+            h.project().clear();
+            h.setupNoteTracks();
+            h.project().muxSection().midi().setSendEnabled(false);
+            h.simulator->wait(10);
+            h.midi.events.clear();
+            h.run(Sixteenth * 4, [] (uint32_t) {});
+            expectEqual(h.midi.ticks(true, ClockNote).size(), size_t(0));
+            expectEqual(h.midi.noteMessages(), size_t(0));
+        }
     }
 
     CASE("clock note pulses every clock value * 8 ticks, off halfway") {
@@ -496,11 +510,11 @@ UNIT_TEST("MuxEngine") {
                 expectEqual(offs[i], ons[i] + interval / 2);
                 expectTrue(offs[i] < ons[i + 1]);
             }
-            // velocity 127, channel 14, MIDI port
+            // velocity 127, channel 15, MIDI port
             for (const auto &e : h.midi.events) {
                 if (e.message.isNoteOn() && e.message.velocity() > 0) {
                     expectEqual(int(e.message.velocity()), 127);
-                    expectEqual(int(e.message.channel()), 13);
+                    expectEqual(int(e.message.channel()), 14);
                     expectEqual(e.port, 0);
                 }
             }

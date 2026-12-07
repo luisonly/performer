@@ -235,8 +235,10 @@ public:
         return nullptr;
     }
 
-    // defaults: channel 14, C#0 / D0 / D#0 (MIDI notes 13 / 14 / 15 with the firmware's octave convention, C4 = 60)
-    static constexpr int DefaultChannel = 13; // 0-based
+    // defaults (doc/GATE_FREEZE_SPEC.md, 4): mux midi out on, channel 15, C#0 / D0 / D#0
+    // (MIDI notes 13 / 14 / 15 with the firmware's octave convention, C4 = 60)
+    static constexpr bool DefaultSendEnabled = true;
+    static constexpr int DefaultChannel = 14; // 0-based
     static constexpr int DefaultNotes[ControlCount] = { 13, 14, 15 };
 
     static void printChannel(StringBuilder &str, int channel) { str("%d", channel + 1); }

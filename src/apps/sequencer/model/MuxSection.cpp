@@ -134,7 +134,7 @@ void MuxFreezeSequence::read(VersionedSerializedReader &reader) {
 constexpr int MuxMidiConfig::DefaultNotes[MuxMidiConfig::ControlCount];
 
 void MuxMidiConfig::clear() {
-    _sendEnabled = false;
+    _sendEnabled = DefaultSendEnabled;
     _outPort = Port::Midi;
     _outChannel = DefaultChannel;
     _inPort = Port::Midi;
@@ -207,7 +207,7 @@ void MuxSection::write(VersionedSerializedWriter &writer) const {
 void MuxSection::read(VersionedSerializedReader &reader) {
     readArray(reader, _clockSequences);
     readArray(reader, _freezeSequences);
-    // added in Version41, older projects keep the cleared defaults (mux midi out off)
+    // added in Version41, older projects keep the cleared defaults
     if (reader.dataVersion() >= ProjectVersion::Version41) {
         reader.read(_resetMeasure);
         setResetMeasure(_resetMeasure);

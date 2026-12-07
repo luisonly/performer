@@ -105,14 +105,16 @@ UNIT_TEST("MuxSection") {
         MuxSection mux;
         mux.clear();
         const auto &midi = mux.midi();
-        expectFalse(midi.sendEnabled());
+        expectTrue(midi.sendEnabled());
         expectTrue(midi.outPort() == MuxMidiConfig::Port::Midi);
         expectTrue(midi.inPort() == MuxMidiConfig::Port::Midi);
-        expectEqual(midi.outChannel(), 13);
-        expectEqual(midi.inChannel(), 13);
+        expectEqual(midi.outChannel(), 14);
+        expectEqual(midi.inChannel(), 14);
         expectEqual(midi.outNote(MuxMidiConfig::Clock), 13);
         expectEqual(midi.outNote(MuxMidiConfig::Reset), 14);
         expectEqual(midi.outNote(MuxMidiConfig::Freeze), 15);
+        expectEqual(midi.inNote(MuxMidiConfig::Clock), 13);
+        expectEqual(midi.inNote(MuxMidiConfig::Reset), 14);
         expectEqual(midi.inNote(MuxMidiConfig::Freeze), 15);
         expectEqual(mux.resetMeasure(), 0);
 
@@ -125,7 +127,7 @@ UNIT_TEST("MuxSection") {
         MuxSection a;
         a.clear();
         a.setResetMeasure(8);
-        a.midi().setSendEnabled(true);
+        a.midi().setSendEnabled(false);
         a.midi().setOutPort(MuxMidiConfig::Port::Both);
         a.midi().setOutChannel(2);
         a.midi().setOutNote(MuxMidiConfig::Freeze, 60);
@@ -147,12 +149,12 @@ UNIT_TEST("MuxSection") {
 
             bool latest = version == uint32_t(ProjectVersion::Latest);
             expectEqual(b.resetMeasure(), latest ? 8 : 0);
-            expectEqual(b.midi().sendEnabled(), latest);
+            expectEqual(b.midi().sendEnabled(), !latest);
             expectTrue(b.midi().outPort() == (latest ? MuxMidiConfig::Port::Both : MuxMidiConfig::Port::Midi));
-            expectEqual(b.midi().outChannel(), latest ? 2 : 13);
+            expectEqual(b.midi().outChannel(), latest ? 2 : 14);
             expectEqual(b.midi().outNote(MuxMidiConfig::Freeze), latest ? 60 : 15);
             expectTrue(b.midi().inPort() == (latest ? MuxMidiConfig::Port::Usb : MuxMidiConfig::Port::Midi));
-            expectEqual(b.midi().inChannel(), latest ? 4 : 13);
+            expectEqual(b.midi().inChannel(), latest ? 4 : 14);
             expectEqual(b.midi().inNote(MuxMidiConfig::Clock), latest ? 36 : 13);
         }
     }
@@ -174,7 +176,7 @@ UNIT_TEST("MuxSection") {
         // same track on channel 1 only, or above the control notes -> no conflict
         source.setChannel(0);
         expectEqual(MuxMidiListModel::conflicts(project).count, 0);
-        source.setChannel(13);
+        source.setChannel(14);
         project.track(4).midiCvTrack().setLowNote(36);
         expectEqual(MuxMidiListModel::conflicts(project).count, 0);
         project.track(4).midiCvTrack().setLowNote(0);
@@ -184,12 +186,12 @@ UNIT_TEST("MuxSection") {
         project.muxSection().midi().setInPort(MuxMidiConfig::Port::Both);
         expectEqual(MuxMidiListModel::conflicts(project).count, 1);
 
-        // MIDI route on note D0 (14) channel 14
+        // MIDI route on note D0 (14) channel 15
         auto &route = project.routing().route(2);
         route.setTarget(Routing::Target::Tempo);
         route.setSource(Routing::Source::Midi);
         route.midiSource().source().setPort(Types::MidiPort::Midi);
-        route.midiSource().source().setChannel(13);
+        route.midiSource().source().setChannel(14);
         route.midiSource().setEvent(Routing::MidiSource::Event::NoteMomentary);
         route.midiSource().setNote(14);
         report = MuxMidiListModel::conflicts(project);
@@ -200,7 +202,8 @@ UNIT_TEST("MuxSection") {
         auto &output = project.midiOutput().output(0);
         output.setEvent(MidiOutput::Output::Event::Note);
         output.target().setPort(Types::MidiPort::Midi);
-        output.target().setChannel(13);
+        output.target().setChannel(14);
+        project.muxSection().midi().setSendEnabled(false);
         expectEqual(MuxMidiListModel::conflicts(project).count, 2);
         project.muxSection().midi().setSendEnabled(true);
         expectEqual(MuxMidiListModel::conflicts(project).count, 3);
