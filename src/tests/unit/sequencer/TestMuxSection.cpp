@@ -258,6 +258,59 @@ UNIT_TEST("MuxSection") {
         project.clear();
     }
 
+    CASE("note step gate freeze: default D, five values, round trip, version 44 loads D") {
+        using Mode = NoteSequence::GateFreezeMode;
+        NoteSequence::Step step;
+        expectTrue(step.gateFreeze() == Mode::Default);
+        expectEqual(NoteSequence::layerRange(NoteSequence::Layer::GateFreeze).min, 0);
+        expectEqual(NoteSequence::layerRange(NoteSequence::Layer::GateFreeze).max, 4);
+        expectEqual(NoteSequence::layerDefaultValue(NoteSequence::Layer::GateFreeze), 0);
+        const char *names[] = { "D", "NF", "1", "Od", "EV" };
+        for (int i = 0; i < 5; ++i) {
+            expectEqual(std::string(NoteSequence::gateFreezeModeName(Mode(i))), std::string(names[i]));
+        }
+
+        // the 3 bits do not touch the other step data
+        step.setStageRepeatsMode(Types::StageRepeatMode::Random);
+        step.setCondition(Types::Condition(50));
+        step.setGateFreeze(Mode::Even);
+        expectTrue(step.gateFreeze() == Mode::Even);
+        expectTrue(step.stageRepeatMode() == Types::StageRepeatMode::Random);
+        expectEqual(int(step.condition()), 50);
+        step.setLayerValue(NoteSequence::Layer::GateFreeze, 3);
+        expectEqual(step.layerValue(NoteSequence::Layer::GateFreeze), 3);
+        step.setGateFreeze(Mode(7));
+        expectTrue(step.gateFreeze() == Mode::Even);
+
+        // filter
+        expectTrue(NoteSequence::gateFreezePlays(Mode::First, 1));
+        expectFalse(NoteSequence::gateFreezePlays(Mode::First, 2));
+        expectTrue(NoteSequence::gateFreezePlays(Mode::Odd, 3));
+        expectFalse(NoteSequence::gateFreezePlays(Mode::Odd, 4));
+        expectFalse(NoteSequence::gateFreezePlays(Mode::Even, 1));
+        expectTrue(NoteSequence::gateFreezePlays(Mode::Even, 6));
+
+        for (uint32_t version : { uint32_t(ProjectVersion::Latest), uint32_t(ProjectVersion::Version44) }) {
+            NoteSequence::Step a;
+            a.setGate(true);
+            a.setNote(5);
+            a.setGateFreeze(Mode::Odd);
+            std::vector<uint8_t> buffer(64);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+            a.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
+            NoteSequence::Step b;
+            b.read(reader);
+            bool latest = version == uint32_t(ProjectVersion::Latest);
+            // a version 44 file never had gate freeze: the bits read as D
+            expectTrue(b.gateFreeze() == (latest ? Mode::Odd : Mode::Default));
+            expectTrue(b.gate());
+            expectEqual(b.note(), 5);
+        }
+    }
+
     CASE("new project tracks follow the mux") {
         projectARef().clear();
         for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {

@@ -104,6 +104,9 @@ static float evalStepNote(const NoteSequence::Step &step, int probabilityBias, c
 void NoteTrackEngine::reset() {
     _freeRelativeTick = 0;
     _currentStageRepeat = 1;
+    _freezeHit = 0;
+    _linkedLastStep = -1;
+    _gateMuted = false;
     resetMuxClock();
     _sequenceState.reset();
     _currentStep = -1;
@@ -132,6 +135,9 @@ void NoteTrackEngine::releaseGates() {
 void NoteTrackEngine::restart() {
     _freeRelativeTick = 0;
     _currentStageRepeat = 1;
+    _freezeHit = 0;
+    _linkedLastStep = -1;
+    _gateMuted = false;
     resetMuxClock();
     _sequenceState.reset();
     _currentStep = -1;
@@ -152,27 +158,50 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
             if (abstoluteStep == 0 ||abstoluteStep >= _model.project().recordDelay()+1) {
                     recordStep(tick+1, linkData->divisor);
                 }
-            // linked to a mux clocked track that is frozen: hold the step, retrigger its gate only
-            bool hold = usesMuxClock() && muxFrozen() && _currentStep >= 0;
+            // linked to a mux clocked track that is frozen and holds its step: retrigger the gate only.
+            // Gate freeze filters the gates with this track's own steps (NF has no effect here, the
+            // position is the linked track's)
+            bool frozen = usesMuxClock() && muxFrozen();
+            int position = _sequenceState.step();
+            bool hold = frozen && _currentStep >= 0 && position == _linkedLastStep;
+            if (usesMuxClock()) {
+                _freezeHit = hold ? std::min(_freezeHit + 1, 0xffff) : 1;
+            }
+            _gateMuted = frozen && !NoteSequence::gateFreezePlays(gateFreezeMode(position), _freezeHit);
             triggerStep(tick, linkData->divisor, false, hold);
+            _gateMuted = false;
+            _linkedLastStep = position;
         }
     } else if (usesMuxClock()) {
         // clocked by the mux section: step interval = clock value * 8 * mux div, recomputed every tick
         auto muxStep = muxTick();
         uint32_t interval = _muxInterval;
 
-        if (muxStep == MuxStep::Hold && _sequenceState.step() >= 0) {
-            // freeze: position stays put, CV holds, the held step's gate is retriggered
-            triggerStep(tick, interval, false, true);
+        bool frozen = muxStep == MuxStep::Hold;
+        // a step with gate freeze NF ignores freeze: the track advances as if not frozen
+        bool hold = frozen && _sequenceState.step() >= 0 &&
+            gateFreezeMode(_sequenceState.step()) != NoteSequence::GateFreezeMode::NoFreeze;
+
+        if (hold) {
+            // freeze: position stays put, CV holds, the held step's gate is retriggered on the hits gate freeze lets through
+            _freezeHit = std::min(_freezeHit + 1, 0xffff);
+            if (NoteSequence::gateFreezePlays(gateFreezeMode(_sequenceState.step()), _freezeHit)) {
+                triggerStep(tick, interval, false, true);
+            }
         } else if (muxStep != MuxStep::None) {
             if (_currentStageRepeat == 1) {
                 _sequenceState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
             }
             recordStep(tick, interval);
 
+            // arrival is hit 1; arriving while frozen (after an NF step, or the first step) filters the gate
+            _freezeHit = 1;
+            _gateMuted = frozen && !NoteSequence::gateFreezePlays(gateFreezeMode(_sequenceState.step()), _freezeHit);
+
             const auto &step = sequence.step(_sequenceState.step());
             bool isLastStageStep = (int(step.stageRepeats() + 1) - int(_currentStageRepeat)) <= 0;
             triggerStep(tick, interval);
+            _gateMuted = false;
             _currentStageRepeat = isLastStageStep ? 1 : _currentStageRepeat + 1;
         }
 
@@ -493,7 +522,8 @@ void NoteTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNextS
                 break;
     }
 
-    if (stepGate) {
+    // gate freeze filtered this hit: no gate, the CV still follows the step (below)
+    if (stepGate && !_gateMuted) {
         uint32_t stepLength = (divisor * evalStepLength(step, _noteTrack.lengthBias())) / NoteSequence::Length::Range;
         int stepRetrigger = evalStepRetrigger(step, _noteTrack.retriggerProbabilityBias());
         if (stepRetrigger > 1) {
@@ -519,6 +549,18 @@ void NoteTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNextS
         int rootNote = evalSequence.selectedRootNote(_model.project().rootNote());
         _cvQueue.push({ Groove::applySwing(stepTick, swing()), evalStepNote(step, _noteTrack.noteProbabilityBias(), scale, rootNote, octave, transpose), step.slide() });
     }
+}
+
+NoteSequence::GateFreezeMode NoteTrackEngine::gateFreezeMode(int sequenceStep) const {
+    const auto &sequence = *_sequence;
+    if (sequenceStep < 0) {
+        return NoteSequence::GateFreezeMode::Default;
+    }
+    int stepIndex = SequenceUtils::rotateStep(sequenceStep, sequence.firstStep(), sequence.lastStep(), _noteTrack.rotate());
+    if (stepIndex < 0 || stepIndex >= CONFIG_STEP_COUNT) {
+        return NoteSequence::GateFreezeMode::Default;
+    }
+    return sequence.step(stepIndex).gateFreeze();
 }
 
 void NoteTrackEngine::triggerStep(uint32_t tick, uint32_t divisor) {

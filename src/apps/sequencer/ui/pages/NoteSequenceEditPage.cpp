@@ -272,6 +272,12 @@ void NoteSequenceEditPage::draw(Canvas &canvas) {
                 step.bypassScale()
             );
             break;
+        case Layer::GateFreeze: {
+            canvas.setColor(step.gateFreeze() == NoteSequence::GateFreezeMode::Default ? Color::Medium : Color::Bright);
+            FixedStringBuilder<8> str("%s", NoteSequence::gateFreezeModeName(step.gateFreeze()));
+            canvas.drawText(x + (stepWidth - canvas.textWidth(str) + 1) / 2, y + 20, str);
+            break;
+        }
         case Layer::Condition: {
             canvas.setColor(Color::Bright);
             FixedStringBuilder<8> str;
@@ -538,13 +544,16 @@ void NoteSequenceEditPage::encoder(EncoderEvent &event) {
         switch (layer())
         {
         case Layer::Gate:
-            setLayer(event.value() > 0 ? Layer::GateOffset : Layer::GateProbability);
+            setLayer(event.value() > 0 ? Layer::GateOffset : Layer::GateFreeze);
             break;
         case Layer::GateOffset:
             setLayer(event.value() > 0 ? Layer::GateProbability : Layer::Gate);
             break;
         case Layer::GateProbability:
-            setLayer(event.value() > 0 ? Layer::Gate : Layer::GateOffset);
+            setLayer(event.value() > 0 ? Layer::GateFreeze : Layer::GateOffset);
+            break;
+        case Layer::GateFreeze:
+            setLayer(event.value() > 0 ? Layer::Gate : Layer::GateProbability);
             break;
         case Layer::Retrigger:
             setLayer(event.value() > 0 ? Layer::RetriggerProbability : Layer::StageRepeatsMode);
@@ -641,6 +650,9 @@ void NoteSequenceEditPage::encoder(EncoderEvent &event) {
             case Layer::Condition:
                 step.setCondition(ModelUtils::adjustedEnum(step.condition(), event.value()));
                 break;
+            case Layer::GateFreeze:
+                step.setGateFreeze(ModelUtils::adjustedEnum(step.gateFreeze(), event.value()));
+                break;
             case Layer::StageRepeats:
                 step.setStageRepeats(step.stageRepeats() + event.value());
                 break;
@@ -730,6 +742,9 @@ void NoteSequenceEditPage::switchLayer(int functionKey, bool shift) {
         case Layer::GateOffset:
             setLayer(Layer::GateProbability);
             break;
+        case Layer::GateProbability:
+            setLayer(Layer::GateFreeze);
+            break;
         default:
             setLayer(Layer::Gate);
             break;
@@ -806,6 +821,7 @@ int NoteSequenceEditPage::activeFunctionKey() {
     case Layer::Gate:
     case Layer::GateProbability:
     case Layer::GateOffset:
+    case Layer::GateFreeze:
         return 0;
     case Layer::Retrigger:
     case Layer::RetriggerProbability:
@@ -974,6 +990,12 @@ void NoteSequenceEditPage::drawDetail(Canvas &canvas, const NoteSequence::Step &
         Types::printCondition(str, step.condition(), Types::ConditionFormat::Long);
         canvas.setFont(Font::Small);
         canvas.drawTextCentered(64 + 32, 16, 96, 32, str);
+        break;
+    case Layer::GateFreeze:
+        str.reset();
+        str("%s", NoteSequence::gateFreezeModeName(step.gateFreeze()));
+        canvas.setFont(Font::Small);
+        canvas.drawTextCentered(64 + 32, 16, 64, 32, str);
         break;
     case Layer::StageRepeats:
         str.reset();

@@ -73,6 +73,7 @@ static const LayerMapItem noteSequenceLayerMap[] = {
     [int(NoteSequence::Layer::Slide)]                       =  { 3, 3 },
     [int(NoteSequence::Layer::BypassScale)]                 =  { 4, 3 },
     [int(NoteSequence::Layer::Condition)]                   =  { 0, 4 },
+    [int(NoteSequence::Layer::GateFreeze)]                  =  { 3, 0 },
 
 
 };

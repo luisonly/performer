@@ -902,6 +902,162 @@ UNIT_TEST("MuxEngine") {
     }
 
     //----------------------------------------
+    // Gate Freeze (doc/GATE_FREEZE_SPEC.md, 1)
+    //----------------------------------------
+
+    // clock 6 (1/16, a pulse every 48 ticks), freeze sequence 1/16 steps.
+    // freezeFrom..freezeTo: freeze steps that are on. Records track 0's gate rises, steps and cv.
+    struct GateFreezeRun {
+        std::vector<uint32_t> gates;
+        std::vector<std::pair<uint32_t, int>> steps;
+        std::vector<std::pair<uint32_t, float>> cvs;
+        int stepAt(uint32_t tick) const {
+            int step = -1;
+            for (const auto &s : steps) if (s.first <= tick) step = s.second;
+            return step;
+        }
+        float cvAt(uint32_t tick) const {
+            float cv = 0.f;
+            for (const auto &c : cvs) if (c.first <= tick) cv = c.second;
+            return cv;
+        }
+    };
+    auto gateFreezeRun = [] (Harness &h, int freezeFrom, int freezeTo, uint32_t until,
+                             std::function<void(NoteSequence &)> setup) {
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setLastStep(63);
+        for (int s = freezeFrom; s <= freezeTo; ++s) freeze.setStep(s, true);
+        setup(h.project().noteSequence(0, 0));
+        h.simulator->wait(10);
+
+        GateFreezeRun result;
+        GateRecorder r { 0 };
+        int lastStep = -2;
+        float lastCv = -100.f;
+        h.run(until, [&] (uint32_t tick) {
+            r.observe(h, tick);
+            auto &e = h.trackEngine(0).as<NoteTrackEngine>();
+            if (e.currentStep() != lastStep) result.steps.push_back({ tick, e.currentStep() });
+            lastStep = e.currentStep();
+            if (e.cvOutput(0) != lastCv) result.cvs.push_back({ tick, e.cvOutput(0) });
+            lastCv = e.cvOutput(0);
+        });
+        result.gates = r.rises;
+        return result;
+    };
+    auto gatesBetween = [] (const GateFreezeRun &run, uint32_t from, uint32_t to) {
+        std::vector<uint32_t> result;
+        for (auto g : run.gates) if (g >= from && g < to) result.push_back(g);
+        return result;
+    };
+
+    CASE("gate freeze: 6 pulses frozen on a step, D / 1 / Od / EV, cv holds, advances after release") {
+        using Mode = NoteSequence::GateFreezeMode;
+        // track arrives on step 2 at tick 96 (not frozen yet), freeze steps 3 - 7 (ticks 144 - 383):
+        // hits 1 - 6 on step 2 at 96 144 192 240 288 336, released at 384 -> step 3
+        struct Expect { Mode mode; std::vector<uint32_t> gates; };
+        std::vector<Expect> expects = {
+            { Mode::Default, { 96, 144, 192, 240, 288, 336 } },
+            { Mode::First,   { 96 } },
+            { Mode::Odd,     { 96, 192, 288 } },
+            // freeze turned on after the track arrived: the arrival hit played, then hits 2, 4, 6
+            { Mode::Even,    { 96, 144, 240, 336 } },
+        };
+        for (const auto &expect : expects) {
+            Harness &h = harness();
+            auto run = gateFreezeRun(h, 3, 7, 500, [&] (NoteSequence &s) { s.step(2).setGateFreeze(expect.mode); });
+            auto gates = gatesBetween(run, 96, 384);
+            printf("gate freeze %s:", NoteSequence::gateFreezeModeName(expect.mode));
+            for (auto g : gates) printf(" %u", g);
+            printf("\n");
+            expectEqual(gates.size(), expect.gates.size());
+            for (size_t i = 0; i < gates.size() && i < expect.gates.size(); ++i) expectEqual(gates[i], expect.gates[i]);
+            // position and cv hold on step 2, the next step plays on the first pulse after release
+            expectEqual(run.stepAt(383), 2);
+            expectEqual(run.cvAt(380), run.cvAt(100));
+            expectEqual(run.stepAt(384), 3);
+            expectEqual(gatesBetween(run, 384, 385).size(), size_t(1));
+        }
+    }
+
+    CASE("gate freeze NF: the track keeps advancing as if not frozen, the next step's value applies") {
+        using Mode = NoteSequence::GateFreezeMode;
+        Harness &h = harness();
+        // every step NF: frozen 144 - 383 makes no difference
+        auto run = gateFreezeRun(h, 3, 7, 500, [] (NoteSequence &s) {
+            for (int i = 0; i < CONFIG_STEP_COUNT; ++i) s.step(i).setGateFreeze(Mode::NoFreeze);
+        });
+        for (uint32_t t = 0; t <= 480; t += 48) {
+            expectEqual(run.stepAt(t), int(t / 48));
+        }
+        expectEqual(gatesBetween(run, 0, 481).size(), size_t(11));
+
+        // only step 2 NF: the track moves on to step 3 (D) and holds there
+        run = gateFreezeRun(h, 3, 7, 500, [] (NoteSequence &s) { s.step(2).setGateFreeze(Mode::NoFreeze); });
+        expectEqual(run.stepAt(143), 2);
+        expectEqual(run.stepAt(144), 3);
+        expectEqual(run.stepAt(383), 3);
+        expectEqual(run.stepAt(384), 4);
+    }
+
+    CASE("gate freeze EV: arriving while freeze is active, the arrival hit is silent but the cv moves") {
+        using Mode = NoteSequence::GateFreezeMode;
+        Harness &h = harness();
+        // freeze steps 1 - 7 (ticks 48 - 383); steps 0 and 1 NF carry the track to step 2 while frozen (tick 96)
+        auto run = gateFreezeRun(h, 1, 7, 500, [] (NoteSequence &s) {
+            s.step(0).setGateFreeze(Mode::NoFreeze);
+            s.step(1).setGateFreeze(Mode::NoFreeze);
+            s.step(2).setGateFreeze(Mode::Even);
+        });
+        std::vector<uint32_t> expected = { 0, 48, 144, 240, 336, 384 };
+        auto gates = gatesBetween(run, 0, 385);
+        expectEqual(gates.size(), expected.size());
+        for (size_t i = 0; i < gates.size() && i < expected.size(); ++i) expectEqual(gates[i], expected[i]);
+        expectEqual(run.stepAt(100), 2);
+        expectTrue(run.cvAt(100) != run.cvAt(90));
+        expectEqual(run.cvAt(380), run.cvAt(100));
+    }
+
+    CASE("gate freeze D with gate probability 50%: about half the retriggers play") {
+        Harness &h = harness();
+        // track arrives on step 2 at 96, frozen from 144 for the rest of the run
+        auto run = gateFreezeRun(h, 3, 63, 48 * 60, [] (NoteSequence &s) { s.step(2).setGateProbability(7); });
+        auto gates = gatesBetween(run, 144, 48 * 60);
+        size_t pulses = (48 * 60 - 144) / 48;
+        printf("gate probability 7 under freeze: %zu of %zu retriggers\n", gates.size(), pulses);
+        expectTrue(gates.size() > pulses * 25 / 100 && gates.size() < pulses * 75 / 100);
+        expectEqual(run.stepAt(48 * 60 - 1), 2);
+    }
+
+    CASE("gate freeze in MuxSlave: same gates as the master") {
+        using Mode = NoteSequence::GateFreezeMode;
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setLastStep(63);
+        for (int s = 3; s <= 7; ++s) freeze.setStep(s, true);
+        h.project().noteSequence(0, 0).step(2).setGateFreeze(Mode::Odd);
+        h.project().noteSequence(0, 0).step(5).setGateFreeze(Mode::NoFreeze);
+
+        GateRecorder m { 0 };
+        h.run(600, [&] (uint32_t tick) { m.observe(h, tick); });
+        auto feed = h.midi.events;
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+        GateRecorder s { 0 };
+        h.runSlave(feed, 600, [&] (uint32_t tick) { s.observe(h, tick); });
+
+        expectEqual(s.rises.size(), m.rises.size());
+        for (size_t i = 0; i < s.rises.size() && i < m.rises.size(); ++i) {
+            expectTrue(s.rises[i] >= m.rises[i] && s.rises[i] <= m.rises[i] + 3);
+        }
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    //----------------------------------------
     // Mux MIDI sync: sending (doc/MUX_MIDI_SYNC_SPEC.md, 2 and 3)
     //----------------------------------------
 

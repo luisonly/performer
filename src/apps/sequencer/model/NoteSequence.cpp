@@ -33,6 +33,8 @@ Types::LayerRange NoteSequence::layerRange(Layer layer) {
     CASE(Condition)
     CASE(StageRepeats)
     CASE(StageRepeatsMode)
+    case Layer::GateFreeze:
+        return { 0, int(GateFreezeMode::Last) - 1 };
     case Layer::Last:
         break;
     }
@@ -79,6 +81,8 @@ int NoteSequence::layerDefaultValue(Layer layer)
         return step.stageRepeats();
     case Layer::StageRepeatsMode:
         return step.stageRepeatMode();
+    case Layer::GateFreeze:
+        return int(step.gateFreeze());
     case Layer::Last:
         break;
     }
@@ -120,6 +124,8 @@ int NoteSequence::Step::layerValue(Layer layer) const {
         return stageRepeats();
     case Layer::StageRepeatsMode:
         return stageRepeatMode();
+    case Layer::GateFreeze:
+        return int(gateFreeze());
     case Layer::Last:
         break;
     }
@@ -177,6 +183,9 @@ void NoteSequence::Step::setLayerValue(Layer layer, int value) {
     case Layer::StageRepeatsMode:
         setStageRepeatsMode(static_cast<Types::StageRepeatMode>(value));
         break;
+    case Layer::GateFreeze:
+        setGateFreeze(GateFreezeMode(value));
+        break;
     case Layer::Last:
         break;
     }
@@ -201,6 +210,7 @@ void NoteSequence::Step::clear() {
     setCondition(Types::Condition::Off);
     setStageRepeats(0);
     setStageRepeatsMode(Types::StageRepeatMode::Each);
+    setGateFreeze(GateFreezeMode::Default);
 }
 
 void NoteSequence::Step::write(VersionedSerializedWriter &writer) const {
@@ -209,6 +219,17 @@ void NoteSequence::Step::write(VersionedSerializedWriter &writer) const {
 }
 
 void NoteSequence::Step::read(VersionedSerializedReader &reader) {
+    readData(reader);
+    // gate freeze added in Version45: older steps are D (bits were unused, cleared in case of leftovers)
+    if (reader.dataVersion() < ProjectVersion::Version45) {
+        setGateFreeze(GateFreezeMode::Default);
+    } else {
+        // sanitize
+        setGateFreeze(gateFreeze());
+    }
+}
+
+void NoteSequence::Step::readData(VersionedSerializedReader &reader) {
 
     if (reader.dataVersion() < ProjectVersion::Version27) {
         reader.read(_data0.raw);

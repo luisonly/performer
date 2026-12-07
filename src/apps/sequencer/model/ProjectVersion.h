@@ -131,6 +131,9 @@ enum ProjectVersion {
     // added Routing::Target::MuxClock and Routing::Target::MuxFreeze (new serialized target ids only)
     Version44 = 44,
 
+    // added NoteSequence::Step::gateFreeze
+    Version45 = 45,
+
 
     // automatically derive latest version
     Last,

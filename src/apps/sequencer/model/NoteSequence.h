@@ -40,6 +40,42 @@ public:
     typedef UnsignedValue<7> Condition;
     typedef UnsignedValue<3> StageRepeats;
     typedef UnsignedValue<3> StageRepeatsMode;
+    typedef UnsignedValue<3> GateFreeze;
+
+    // Gate Freeze (doc/GATE_FREEZE_SPEC.md, 1): how a step behaves while the mux section freezes the track on it.
+    // Hit 1 is the pulse the track arrives on the step, every following frozen pulse on the step counts up.
+    enum class GateFreezeMode : uint8_t {
+        Default,    // D: gate retriggers on every pulse
+        NoFreeze,   // NF: the step ignores freeze, the track advances
+        First,      // 1: first hit only
+        Odd,        // Od: hits 1, 3, 5, ...
+        Even,       // EV: hits 2, 4, 6, ...
+        Last
+    };
+
+    static const char *gateFreezeModeName(GateFreezeMode mode) {
+        switch (mode) {
+        case GateFreezeMode::Default:   return "D";
+        case GateFreezeMode::NoFreeze:  return "NF";
+        case GateFreezeMode::First:     return "1";
+        case GateFreezeMode::Odd:       return "Od";
+        case GateFreezeMode::Even:      return "EV";
+        case GateFreezeMode::Last:      break;
+        }
+        return nullptr;
+    }
+
+    // true if the gate plays on the given hit (1 = arrival)
+    static bool gateFreezePlays(GateFreezeMode mode, int hit) {
+        switch (mode) {
+        case GateFreezeMode::First:     return hit == 1;
+        case GateFreezeMode::Odd:       return hit % 2 == 1;
+        case GateFreezeMode::Even:      return hit % 2 == 0;
+        default:                        return true;
+        }
+    }
+
+    static_assert(int(GateFreezeMode::Last) <= GateFreeze::Max + 1, "GateFreezeMode enum does not fit");
 
     static_assert(int(Types::Condition::Last) <= Condition::Max + 1, "Condition enum does not fit");
 
@@ -60,6 +96,7 @@ public:
         Slide,
         BypassScale,
         Condition,
+        GateFreeze,
         Last
     };
 
@@ -81,6 +118,7 @@ public:
         case Layer::Condition:                  return "CONDITION";
         case Layer::StageRepeats:               return "REPEAT";
         case Layer::StageRepeatsMode:           return "REPEAT MODE";
+        case Layer::GateFreeze:                 return "GATE FREEZE";
         case Layer::Last:                       break;
         }
         return nullptr;
@@ -132,6 +170,13 @@ public:
         int gateOffset() const { return GateOffset::Min + (int) _data1.gateOffset; }
         void setGateOffset(int gateOffset) {
             _data1.gateOffset = GateOffset::clamp(gateOffset) - GateOffset::Min;
+        }
+
+        // gateFreeze
+
+        GateFreezeMode gateFreeze() const { return GateFreezeMode(int(_data1.gateFreeze)); }
+        void setGateFreeze(GateFreezeMode mode) {
+            _data1.gateFreeze = int(ModelUtils::clampedEnum(mode));
         }
 
         // slide
@@ -238,6 +283,8 @@ public:
         }
 
     private:
+        void readData(VersionedSerializedReader &reader);
+
         union {
             uint32_t raw;
             BitField<uint32_t, 0, 1> gate;
@@ -259,7 +306,8 @@ public:
             BitField<uint32_t, 16, Condition::Bits> condition;
             BitField<uint32_t, 23, StageRepeats::Bits> stageRepeats;
             BitField<uint32_t, 26, StageRepeatsMode::Bits> stageRepeatMode;
-            // 4 bits left
+            BitField<uint32_t, 29, GateFreeze::Bits> gateFreeze;
+            // no bits left
         } _data1;
     };
 

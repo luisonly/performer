@@ -64,6 +64,9 @@ private:
     void recordStep(uint32_t tick, uint32_t divisor);
     int noteFromMidiNote(uint8_t midiNote) const;
 
+    // gate freeze mode of the step the track plays at the given sequence position (rotation applied)
+    NoteSequence::GateFreezeMode gateFreezeMode(int sequenceStep) const;
+
     bool fill() const {
         return (_noteTrack.fillMuted() || !TrackEngine::mute()) ? TrackEngine::fill() : false;
     }
@@ -92,6 +95,13 @@ private:
     float _cvOutputTarget;
     bool _slideActive;
     unsigned int _currentStageRepeat;
+
+    // Gate Freeze (doc/GATE_FREEZE_SPEC.md, 1): mux pulses on the current step (1 = arrival), counting frozen pulses
+    uint16_t _freezeHit = 0;
+    // linked track: last sequence position of the linked track, to tell a held step from a new one
+    int _linkedLastStep = -1;
+    // set while triggering a step whose gate is filtered out by gate freeze (CV still updates)
+    bool _gateMuted = false;
 
     struct Gate {
         uint32_t tick;
