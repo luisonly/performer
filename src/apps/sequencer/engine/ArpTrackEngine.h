@@ -57,6 +57,7 @@ public:
 
     virtual void reset() override;
     virtual void restart() override;
+    virtual void releaseGates() override;
     virtual TickResult tick(uint32_t tick) override;
     virtual void update(float dt) override;
 
@@ -117,6 +118,8 @@ public:
 private:
     void triggerStep(uint32_t tick, uint32_t divisor, bool nextStep);
     void triggerStep(uint32_t tick, uint32_t divisor);
+    // freeze: retrigger the gate of the current arp note, keep the CV
+    void retriggerHeldStep(uint32_t tick, uint32_t divisor);
     void recordStep(uint32_t tick, uint32_t divisor);
     int noteFromMidiNote(uint8_t midiNote) const;
 

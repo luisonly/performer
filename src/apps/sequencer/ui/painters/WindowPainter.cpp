@@ -69,7 +69,8 @@ void WindowPainter::drawFunctionKeys(Canvas &canvas, const char *names[], const 
 }
 
 void WindowPainter::drawClock(Canvas &canvas, const Engine &engine) {
-    static const char *clockModeName[] = { "A", "M", "S" };
+    // X = MuxSlave
+    static const char *clockModeName[] = { "A", "M", "S", "X" };
     const char *name = engine.recording() ? "R" : clockModeName[int(engine.clock().activeMode())];
 
     drawInvertedText(canvas, 2, 8 - 2, name);

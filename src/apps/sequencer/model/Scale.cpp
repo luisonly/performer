@@ -72,6 +72,11 @@ static const int UserCount = UserScale::userScales.size();
 int Scale::Count = BuiltinCount + UserCount;
 
 const Scale &Scale::get(int index) {
+    // guard against out of range indices: NoteSequence/LogicSequence::setScale(-1) look up
+    // selectedScale(-1), which used to read scales[-1] (undefined, crashed depending on memory layout)
+    if (index < 0 || index >= Count) {
+        index = 0;
+    }
     if (index < BuiltinCount) {
         return *scales[index];
     } else {

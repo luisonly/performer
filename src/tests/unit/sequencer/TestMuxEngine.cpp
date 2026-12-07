@@ -1,0 +1,963 @@
+// Mux Section engine scenarios (doc/mux section spec.md, section 10).
+// Runs the complete sequencer in the headless simulator and observes the track engines' outputs per engine tick.
+
+#include "UnitTest.h"
+
+#include "apps/sequencer/SequencerApp.h"
+
+#include "sim/Simulator.h"
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace {
+
+// 1/16 at 192 PPQN
+constexpr uint32_t Sixteenth = 48;
+
+// records MIDI output of the sequencer, with the engine tick it was sent on
+struct MidiRecorder : public sim::TargetOutputHandler {
+    struct Event {
+        uint32_t tick;
+        int port; // 0 = MIDI, 1 = USB
+        MidiMessage message;
+    };
+
+    std::function<uint32_t()> currentTick;
+    std::vector<Event> events;
+
+    void writeMidiOutput(sim::MidiEvent event) override {
+        if (event.kind == sim::MidiEvent::Message) {
+            events.push_back({ currentTick(), event.port, event.message });
+        }
+    }
+
+    // ticks of note on / off of a note on a channel and port
+    std::vector<uint32_t> ticks(bool on, int note, int channel = 13, int port = 0) const {
+        std::vector<uint32_t> result;
+        for (const auto &e : events) {
+            if (e.port == port && e.message.channel() == channel && e.message.note() == note &&
+                (on ? (e.message.isNoteOn() && e.message.velocity() > 0) : (e.message.isNoteOff() || (e.message.isNoteOn() && e.message.velocity() == 0)))) {
+                result.push_back(e.tick);
+            }
+        }
+        return result;
+    }
+
+    size_t noteMessages() const {
+        size_t count = 0;
+        for (const auto &e : events) {
+            if (e.message.isNoteOn() || e.message.isNoteOff()) ++count;
+        }
+        return count;
+    }
+};
+
+struct Harness {
+    std::unique_ptr<SequencerApp> app;
+    std::unique_ptr<sim::Simulator> simulator;
+    MidiRecorder midi;
+
+    Harness() {
+        simulator.reset(new sim::Simulator({
+            .create = [this] () { app.reset(new SequencerApp()); },
+            .destroy = [this] () { app.reset(); },
+            .update = [this] () { app->update(); }
+        }));
+        // let the startup sequence (which loads/initializes the project) finish,
+        // then do a warm-up run (the very first clock start after boot can be one tick late)
+        simulator->wait(5000);
+        run(10, [] (uint32_t) {});
+
+        midi.currentTick = [this] () { return engine().tick(); };
+        simulator->registerTargetOutputObserver(&midi);
+    }
+
+    Project &project() { return app->model.project(); }
+    Engine &engine() { return app->engine; }
+    TrackEngine &trackEngine(int track) { return app->engine.trackEngine(track); }
+
+    // every track: note track, 16 steps, all gates on, quarter length (a gate never touches the next step), note = step index
+    void setupNoteTracks(int pattern = 0) {
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
+            auto &sequence = project().noteSequence(t, pattern);
+            sequence.clear();
+            sequence.setLastStep(15);
+            for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+                auto &step = sequence.step(s);
+                step.setGate(true);
+                step.setLength(NoteSequence::Length::Range / 4);
+                step.setNote(s);
+            }
+        }
+    }
+
+    // restart the clock and run until the given engine tick, calling observer once for every engine tick
+    void run(uint32_t untilTick, std::function<void(uint32_t)> observer) {
+        engine().clockStop();
+        simulator->wait(10);
+        engine().clockStart();
+
+        // the engine reports the previous run's last tick until the start has been processed,
+        // so only start observing once tick 0 of the new run is seen
+        bool started = false;
+        uint32_t lastTick = 0;
+        for (int ms = 0; ms < 60000; ++ms) {
+            simulator->wait(1);
+            if (!engine().state().running()) {
+                continue;
+            }
+            uint32_t tick = engine().tick();
+            if (!started) {
+                if (tick != 0) {
+                    continue;
+                }
+                started = true;
+            } else if (tick == lastTick) {
+                continue;
+            }
+            lastTick = tick;
+            observer(tick);
+            if (tick >= untilTick) {
+                break;
+            }
+        }
+
+        engine().clockStop();
+        simulator->wait(10);
+    }
+
+    // MuxSlave run: transport started by a MIDI start, the recorded master MIDI output (its notes) is fed to the
+    // MIDI input as soon as the local tick reaches the tick it was sent on. Real-time messages are not fed:
+    // they are sent from the clock interrupt and recorded with a stale tick (MIDI clock being ignored is tested
+    // separately).
+    // feedUntil limits feeding (e.g. to simulate an unplugged cable), stopAtEnd sends a MIDI stop at the end.
+    void runSlave(const std::vector<MidiRecorder::Event> &feed, uint32_t untilTick, std::function<void(uint32_t)> observer,
+                  uint32_t feedUntil = 0xffffffff, bool stopAtEnd = true, int maxMs = 60000) {
+        simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+        simulator->wait(10);
+        simulator->sendMidi(0, MidiMessage(MidiMessage::Start));
+
+        std::vector<MidiRecorder::Event> notes;
+        for (const auto &e : feed) {
+            if (!e.message.isRealTimeMessage()) {
+                notes.push_back(e);
+            }
+        }
+
+        size_t next = 0;
+        bool started = false;
+        uint32_t lastTick = 0;
+        for (int ms = 0; ms < maxMs; ++ms) {
+            simulator->wait(1);
+            if (!engine().state().running()) {
+                continue;
+            }
+            uint32_t tick = engine().tick();
+            if (!started) {
+                if (tick != 0) {
+                    continue;
+                }
+                started = true;
+            }
+            while (next < notes.size() && notes[next].tick <= tick && notes[next].tick <= feedUntil) {
+                const auto &e = notes[next++];
+                simulator->sendMidi(e.port, e.message);
+            }
+            if (tick == lastTick && tick != 0) {
+                continue;
+            }
+            lastTick = tick;
+            observer(tick);
+            if (tick >= untilTick) {
+                break;
+            }
+        }
+
+        if (stopAtEnd) {
+            simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+            simulator->wait(10);
+        }
+    }
+};
+
+// the firmware supports a single app instance per process (e.g. one file system volume),
+// so all cases share one simulator; each case clears the project and each run restarts the clock at tick 0
+Harness &harness() {
+    static Harness h;
+    return h;
+}
+
+// records the ticks of gate rising edges of a track
+struct GateRecorder {
+    GateRecorder(int track) : track(track) {}
+
+    int track;
+    bool last = false;
+    std::vector<uint32_t> rises;
+
+    void observe(Harness &h, uint32_t tick) {
+        bool gate = h.trackEngine(track).gateOutput(0);
+        if (gate && !last) {
+            rises.push_back(tick);
+        }
+        last = gate;
+    }
+};
+
+std::vector<uint32_t> intervals(const std::vector<uint32_t> &ticks) {
+    std::vector<uint32_t> result;
+    for (size_t i = 1; i < ticks.size(); ++i) {
+        result.push_back(ticks[i] - ticks[i - 1]);
+    }
+    return result;
+}
+
+} // namespace
+
+// records the sequence of steps a note track plays (a new entry when its current step changes, or is retriggered
+// by a new step event): (tick, step)
+struct StepTrace {
+    StepTrace(int track) : track(track) {}
+
+    int track;
+    int last = -2;
+    std::vector<uint32_t> ticks;
+    std::vector<int> steps;
+
+    void observe(Harness &h, uint32_t tick) {
+        int step = h.trackEngine(track).as<NoteTrackEngine>().currentStep();
+        if (step >= 0 && step != last) {
+            ticks.push_back(tick);
+            steps.push_back(step);
+        }
+        last = step;
+    }
+};
+
+// MIDI notes of the default mux control notes: C#0, D0, D#0
+constexpr int ClockNote = 13;
+constexpr int ResetNote = 14;
+constexpr int FreezeNote = 15;
+
+// clear project, all tracks note tracks, mux midi out enabled, recorder cleared
+Harness &midiHarness() {
+    Harness &h = harness();
+    h.project().clear();
+    h.setupNoteTracks();
+    h.project().muxSection().midi().setSendEnabled(true);
+    h.simulator->wait(10);
+    h.midi.events.clear();
+    return h;
+}
+
+UNIT_TEST("MuxEngine") {
+
+    CASE("all tracks mux, clock 6, mux div 1 -> 1/16") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+
+        std::vector<GateRecorder> recorders;
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
+            recorders.emplace_back(t);
+        }
+        h.run(Sixteenth * 10, [&] (uint32_t tick) {
+            for (auto &r : recorders) r.observe(h, tick);
+        });
+
+        for (auto &r : recorders) {
+            expectTrue(r.rises.size() >= 10);
+            expectEqual(r.rises[0], 0u);
+            for (auto i : intervals(r.rises)) {
+                expectEqual(i, Sixteenth);
+            }
+        }
+    }
+
+    CASE("clock speed alternating 6/12 changes rate immediately") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+
+        // clock speed sequencer steps every 1/4 (48 = 1/4 at 48 PPQN): 6, 12, 6, 12, ...
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setDivisor(48);
+        clock.setLastStep(1);
+        clock.setStep(0, 6);
+        clock.setStep(1, 12);
+
+        GateRecorder r { 0 };
+        h.run(700, [&] (uint32_t tick) { r.observe(h, tick); });
+
+        // value changes at 192 (-> 12) and 384 (-> 6) and 576 (-> 12); the running counter is compared
+        // against the new interval at once, so a step is never delayed to a master boundary
+        std::vector<uint32_t> expected = { 0, 48, 96, 144, 240, 336, 384, 432, 480, 528, 624 };
+        expectTrue(r.rises.size() >= expected.size());
+        for (size_t i = 0; i < expected.size() && i < r.rises.size(); ++i) {
+            expectEqual(r.rises[i], expected[i]);
+        }
+    }
+
+    CASE("mux div 2 runs at half speed") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().track(1).setMuxDiv(2);
+
+        GateRecorder r0 { 0 }, r1 { 1 };
+        h.run(Sixteenth * 12, [&] (uint32_t tick) { r0.observe(h, tick); r1.observe(h, tick); });
+
+        expectTrue(r1.rises.size() >= 5);
+        for (auto i : intervals(r0.rises)) expectEqual(i, Sixteenth);
+        for (auto i : intervals(r1.rises)) expectEqual(i, 2 * Sixteenth);
+    }
+
+    CASE("freeze holds note position and cv, retriggers gate, then resumes") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        // freeze sequencer steps every 1/16 (default): steps 2 and 3 frozen -> ticks 96..191
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setStep(2, true);
+        freeze.setStep(3, true);
+
+        GateRecorder r { 0 };
+        std::vector<int> steps;
+        std::vector<float> cvs;
+        h.run(Sixteenth * 7, [&] (uint32_t tick) {
+            size_t before = r.rises.size();
+            r.observe(h, tick);
+            if (r.rises.size() != before) {
+                const auto &e = h.trackEngine(0).as<NoteTrackEngine>();
+                steps.push_back(e.currentStep());
+                cvs.push_back(e.cvOutput(0));
+            }
+        });
+
+        // gate keeps firing every interval during the freeze
+        std::vector<uint32_t> expectedRises = { 0, 48, 96, 144, 192, 240 };
+        std::vector<int> expectedSteps = { 0, 1, 1, 1, 2, 3 };
+        expectTrue(r.rises.size() >= expectedRises.size());
+        for (size_t i = 0; i < expectedRises.size() && i < r.rises.size(); ++i) {
+            expectEqual(r.rises[i], expectedRises[i]);
+            expectEqual(steps[i], expectedSteps[i]);
+        }
+        // cv holds during the freeze and changes once it continues
+        expectTrue(cvs.size() >= 5);
+        expectEqual(cvs[2], cvs[1]);
+        expectEqual(cvs[3], cvs[1]);
+        expectTrue(cvs[4] != cvs[1]);
+    }
+
+    CASE("curve track output holds flat during freeze") {
+        Harness &h = harness();
+        h.project().clear();
+        h.project().setTrackMode(2, Track::TrackMode::Curve);
+        h.simulator->wait(10);
+        auto &sequence = h.project().curveSequence(2, 0);
+        sequence.setLastStep(15);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+            sequence.step(s).setShape(Curve::RampUp);
+        }
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setStep(2, true);
+        freeze.setStep(3, true);
+
+        std::vector<float> before, during;
+        h.run(Sixteenth * 5, [&] (uint32_t tick) {
+            float cv = h.trackEngine(2).cvOutput(0);
+            if (tick >= 50 && tick < 90) before.push_back(cv);
+            if (tick >= 97 && tick < 190) during.push_back(cv);
+        });
+
+        expectTrue(!before.empty() && !during.empty());
+        // ramping before the freeze
+        expectTrue(before.back() > before.front());
+        // flat during the freeze
+        for (float cv : during) {
+            expectEqual(cv, during.front());
+        }
+    }
+
+    CASE("track on its own clock ignores speed and freeze") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().track(3).setClockSource(Track::ClockSource::Track);
+        auto &clock = h.project().muxSection().clockSequence(0);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+            clock.setStep(s, 12);
+        }
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setStep(2, true);
+        freeze.setStep(3, true);
+
+        GateRecorder r0 { 0 }, r3 { 3 };
+        std::vector<int> steps3;
+        h.run(Sixteenth * 8, [&] (uint32_t tick) {
+            size_t before = r3.rises.size();
+            r0.observe(h, tick);
+            r3.observe(h, tick);
+            if (r3.rises.size() != before) {
+                steps3.push_back(h.trackEngine(3).as<NoteTrackEngine>().currentStep());
+            }
+        });
+
+        // own divisor (1/16): one step every 48 ticks, positions advance through the freeze
+        expectTrue(r3.rises.size() >= 6);
+        for (auto i : intervals(r3.rises)) expectEqual(i, Sixteenth);
+        for (size_t i = 0; i < steps3.size(); ++i) expectEqual(steps3[i], int(i));
+        // the mux following track runs at 1/8
+        for (auto i : intervals(r0.rises)) expectEqual(i, 2 * Sixteenth);
+    }
+
+    CASE("mux section follows track 1's pattern") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks(0);
+        h.setupNoteTracks(1);
+        auto &clock1 = h.project().muxSection().clockSequence(1);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+            clock1.setStep(s, 12);
+        }
+        // only track 1 changes pattern; track 2 stays on pattern 0 but follows the mux
+        h.project().playState().selectTrackPattern(0, 1);
+        h.simulator->wait(10);
+        expectEqual(h.engine().muxEngine().pattern(), 1);
+        expectEqual(h.engine().muxEngine().clockValue(), 12);
+
+        GateRecorder r1 { 1 };
+        h.run(Sixteenth * 8, [&] (uint32_t tick) { r1.observe(h, tick); });
+        expectTrue(r1.rises.size() >= 3);
+        for (auto i : intervals(r1.rises)) expectEqual(i, 2 * Sixteenth);
+    }
+
+    CASE("freeze stays on for the whole run while every freeze step is on") {
+        for (int lastStep : { 15, 63 }) {
+            Harness &h = harness();
+            h.project().clear();
+            h.setupNoteTracks();
+            auto &freeze = h.project().muxSection().freezeSequence(0);
+            freeze.setLastStep(lastStep);
+            for (int s = 0; s < CONFIG_STEP_COUNT; ++s) freeze.setStep(s, true);
+            h.simulator->wait(10);
+
+            // more than one full pass of the freeze sequence (default divisor 1/16)
+            uint32_t until = (lastStep + 1) * Sixteenth + 4 * Sixteenth;
+            std::vector<uint32_t> released;
+            std::vector<int> releasedStep;
+            h.run(until, [&] (uint32_t tick) {
+                if (!h.engine().muxEngine().frozen()) {
+                    released.push_back(tick);
+                    releasedStep.push_back(h.engine().muxEngine().freezeStep());
+                }
+            });
+            if (!released.empty()) {
+                printf("lastStep %d: freeze off at tick %u (step %d), %zu ticks off in total\n",
+                    lastStep, released[0], releasedStep[0], released.size());
+            }
+            expectEqual(released.size(), size_t(0));
+        }
+    }
+
+    //----------------------------------------
+    // Mux MIDI sync: sending (doc/MUX_MIDI_SYNC_SPEC.md, 2 and 3)
+    //----------------------------------------
+
+    CASE("mux midi out is off by default") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.run(Sixteenth * 4, [] (uint32_t) {});
+        expectEqual(h.midi.ticks(true, ClockNote).size(), size_t(0));
+        expectEqual(h.midi.noteMessages(), size_t(0));
+    }
+
+    CASE("clock note pulses every clock value * 8 ticks, off halfway") {
+        for (int value : { 6, 24, 1 }) {
+            Harness &h = midiHarness();
+            auto &clock = h.project().muxSection().clockSequence(0);
+            for (int s = 0; s < CONFIG_STEP_COUNT; ++s) clock.setStep(s, value);
+            uint32_t interval = value * 8;
+
+            h.run(interval * 6, [] (uint32_t) {});
+
+            auto ons = h.midi.ticks(true, ClockNote);
+            auto offs = h.midi.ticks(false, ClockNote);
+            expectTrue(ons.size() >= 6);
+            expectEqual(ons[0], 0u);
+            for (auto i : intervals(ons)) expectEqual(i, interval);
+            // every note off comes halfway, before the next note on
+            for (size_t i = 0; i + 1 < ons.size() && i < offs.size(); ++i) {
+                expectEqual(offs[i], ons[i] + interval / 2);
+                expectTrue(offs[i] < ons[i + 1]);
+            }
+            // velocity 127, channel 14, MIDI port
+            for (const auto &e : h.midi.events) {
+                if (e.message.isNoteOn() && e.message.velocity() > 0) {
+                    expectEqual(int(e.message.velocity()), 127);
+                    expectEqual(int(e.message.channel()), 13);
+                    expectEqual(e.port, 0);
+                }
+            }
+            // no note left sounding after stop
+            expectEqual(h.midi.ticks(true, ClockNote).size(), h.midi.ticks(false, ClockNote).size());
+        }
+    }
+
+    CASE("clock note follows clock speed changes") {
+        Harness &h = midiHarness();
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setDivisor(48);
+        clock.setLastStep(1);
+        clock.setStep(0, 6);
+        clock.setStep(1, 12);
+
+        h.run(700, [] (uint32_t) {});
+
+        // same timing as the mux following tracks (see "clock speed alternating 6/12")
+        std::vector<uint32_t> expected = { 0, 48, 96, 144, 240, 336, 384, 432, 480, 528, 624 };
+        auto ons = h.midi.ticks(true, ClockNote);
+        expectTrue(ons.size() >= expected.size());
+        for (size_t i = 0; i < expected.size() && i < ons.size(); ++i) {
+            expectEqual(ons[i], expected[i]);
+        }
+    }
+
+    CASE("freeze note held exactly while frozen") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setStep(2, true);
+        freeze.setStep(3, true);
+        freeze.setStep(6, true);
+
+        h.run(Sixteenth * 8, [] (uint32_t) {});
+
+        auto ons = h.midi.ticks(true, FreezeNote);
+        auto offs = h.midi.ticks(false, FreezeNote);
+        std::vector<uint32_t> expectedOns = { 96, 288 };
+        std::vector<uint32_t> expectedOffs = { 192, 336 };
+        expectEqual(ons.size(), expectedOns.size());
+        expectEqual(offs.size(), expectedOffs.size());
+        for (size_t i = 0; i < ons.size() && i < expectedOns.size(); ++i) expectEqual(ons[i], expectedOns[i]);
+        for (size_t i = 0; i < offs.size() && i < expectedOffs.size(); ++i) expectEqual(offs[i], expectedOffs[i]);
+    }
+
+    CASE("transport stop releases held freeze") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) freeze.setStep(s, true);
+
+        h.run(Sixteenth * 3, [] (uint32_t) {});
+
+        auto ons = h.midi.ticks(true, FreezeNote);
+        auto offs = h.midi.ticks(false, FreezeNote);
+        expectEqual(ons.size(), size_t(1));
+        expectEqual(offs.size(), size_t(1));
+        // released by the stop at the end of the run, after the last tick
+        expectTrue(!offs.empty() && offs[0] >= Sixteenth * 3);
+        // clock note not left sounding either
+        expectEqual(h.midi.ticks(true, ClockNote).size(), h.midi.ticks(false, ClockNote).size());
+    }
+
+    CASE("mux reset measure: reset note before clock, tracks and mux sequences restart") {
+        Harness &h = midiHarness();
+        const uint32_t bar = h.engine().measureDivisor();
+        expectEqual(bar, 768u);
+        h.project().muxSection().setResetMeasure(1);
+        // clock value 5 = 40 ticks, does not divide a bar: without reset, steps would fall on 760 and 800,
+        // with the reset: 760, 768, 808
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setLastStep(63);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) clock.setStep(s, 5);
+
+        GateRecorder r { 0 };
+        int stepBefore = -1, stepAtReset = -1;
+        bool gateAtReset = false;
+        int clockStepAtReset = -1;
+        h.run(bar + 100, [&] (uint32_t tick) {
+            r.observe(h, tick);
+            const auto &e = h.trackEngine(0).as<NoteTrackEngine>();
+            if (tick == bar - 1) {
+                stepBefore = e.currentStep();
+            }
+            if (tick == bar) {
+                stepAtReset = e.currentStep();
+                gateAtReset = e.gateOutput(0);
+                clockStepAtReset = h.engine().muxEngine().clockStep();
+            }
+        });
+
+        // reset note at the start of every bar
+        auto resets = h.midi.ticks(true, ResetNote);
+        expectTrue(resets.size() >= 2);
+        expectEqual(resets[0], 0u);
+        expectEqual(resets[1], bar);
+        expectEqual(h.midi.ticks(false, ResetNote).size(), resets.size());
+
+        // reset goes out before the clock pulse of the same tick
+        size_t resetIndex = 0, clockIndex = 0;
+        for (size_t i = 0; i < h.midi.events.size(); ++i) {
+            const auto &e = h.midi.events[i];
+            if (e.tick != bar || !e.message.isNoteOn() || e.message.velocity() == 0) continue;
+            if (e.message.note() == ResetNote) resetIndex = i;
+            if (e.message.note() == ClockNote) clockIndex = i;
+        }
+        expectTrue(resetIndex > 0 && clockIndex > resetIndex);
+
+        // clock pulses restart at the bar: ..., 760, 768, 808, ... (never 800)
+        auto ons = h.midi.ticks(true, ClockNote);
+        bool at760 = false, at768 = false, at808 = false, at800 = false;
+        for (auto t : ons) {
+            at760 |= t == 760; at768 |= t == bar; at808 |= t == bar + 40; at800 |= t == 800;
+        }
+        expectTrue(at760 && at768 && at808 && !at800);
+
+        // the mux following track plays step 1 on the reset tick (its gate joins the still open gate of the
+        // step at 760), the clock speed sequence is back to its first step
+        expectEqual(stepBefore, 19 % 16);
+        expectEqual(stepAtReset, 0);
+        expectTrue(gateAtReset);
+        bool rise = false;
+        for (auto t : r.rises) rise |= t == bar + 40;
+        expectTrue(rise);
+        expectEqual(clockStepAtReset, 0);
+    }
+
+    CASE("free track ignores the mux reset measure") {
+        Harness &h = midiHarness();
+        h.project().muxSection().setResetMeasure(1);
+        h.project().track(3).setClockSource(Track::ClockSource::Track);
+        auto &sequence = h.project().noteSequence(3, 0);
+        sequence.setLastStep(63);
+
+        std::vector<int> steps;
+        h.run(h.engine().measureDivisor() + Sixteenth, [&] (uint32_t tick) {
+            if (tick == h.engine().measureDivisor()) {
+                steps.push_back(h.trackEngine(3).as<NoteTrackEngine>().currentStep());
+            }
+        });
+        // 16 sixteenths into a 64 step sequence: step 17 (index 16), not back to 0
+        expectEqual(steps.size(), size_t(1));
+        expectTrue(!steps.empty() && steps[0] == 16);
+    }
+
+    CASE("out port, channel and notes follow the settings") {
+        Harness &h = midiHarness();
+        auto &midi = h.project().muxSection().midi();
+        midi.setOutPort(MuxMidiConfig::Port::Both);
+        midi.setOutChannel(2);
+        midi.setOutNote(MuxMidiConfig::Clock, 60);
+
+        h.run(Sixteenth * 2, [] (uint32_t) {});
+
+        for (int port : { 0, 1 }) {
+            auto ons = h.midi.ticks(true, 60, 2, port);
+            expectTrue(ons.size() >= 2);
+            expectEqual(h.midi.ticks(false, 60, 2, port).size(), ons.size());
+        }
+        expectEqual(h.midi.ticks(true, ClockNote).size(), size_t(0));
+    }
+
+    //----------------------------------------
+    // Mux MIDI sync: MuxSlave (doc/MUX_MIDI_SYNC_SPEC.md, 4)
+    //----------------------------------------
+
+    CASE("MuxSlave: play blocked, MIDI start runs local clock, no mux midi out") {
+        Harness &h = midiHarness();
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+
+        h.engine().clockStart();
+        h.simulator->wait(50);
+        expectFalse(h.engine().state().running());
+
+        // MIDI clock alone does not start or drive it
+        for (int i = 0; i < 24; ++i) {
+            h.simulator->sendMidi(0, MidiMessage(MidiMessage::Tick));
+            h.simulator->wait(2);
+        }
+        expectFalse(h.engine().state().running());
+
+        h.midi.events.clear();
+        uint32_t last = 0;
+        h.runSlave({}, Sixteenth * 4, [&] (uint32_t tick) { last = tick; });
+        // local tempo drives the ticks, mux midi out (enabled) is not echoed
+        expectTrue(last >= Sixteenth * 4);
+        expectEqual(h.midi.noteMessages(), size_t(0));
+        expectFalse(h.engine().state().running());
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave follows the master: steps, clock speed changes, mux div 2, free track on local tempo") {
+        Harness &h = midiHarness();
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setDivisor(48);
+        clock.setLastStep(1);
+        clock.setStep(0, 6);
+        clock.setStep(1, 12);
+        h.project().track(1).setMuxDiv(2);
+        h.project().track(3).setClockSource(Track::ClockSource::Track);
+
+        // master
+        StepTrace m0 { 0 }, m1 { 1 };
+        h.run(800, [&] (uint32_t tick) { m0.observe(h, tick); m1.observe(h, tick); });
+        auto feed = h.midi.events;
+        expectTrue(feed.size() > 20);
+
+        // slave: same tracks, local mux section set to something else (bypassed)
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) clock.setStep(s, 24);
+        h.project().muxSection().freezeSequence(0).setStep(1, true);
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+
+        StepTrace s0 { 0 }, s1 { 1 };
+        GateRecorder free3 { 3 };
+        h.runSlave(feed, 800, [&] (uint32_t tick) { s0.observe(h, tick); s1.observe(h, tick); free3.observe(h, tick); });
+
+        // mux div 1: same steps, a received pulse applies on one of the next local ticks
+        expectTrue(s0.steps.size() + 1 >= m0.steps.size());
+        for (size_t i = 0; i < m0.steps.size() && i < s0.steps.size(); ++i) {
+            expectEqual(s0.steps[i], m0.steps[i]);
+            expectTrue(s0.ticks[i] >= m0.ticks[i] && s0.ticks[i] <= m0.ticks[i] + 3);
+        }
+        // mux div 2: a step on every second received pulse (= every second step of the mux div 1 track).
+        // Note: the master times mux div > 1 steps as clockValue * 8 * muxDiv ticks, so a speed change inside
+        // such a step makes the two units differ until the next common pulse (master m1: 0 96 288 384 ...,
+        // slave s1: 1 97 241 385 ...)
+        expectTrue(s1.steps.size() >= 6);
+        for (size_t i = 0; i < s1.steps.size() && 2 * i < s0.ticks.size(); ++i) {
+            expectEqual(s1.steps[i], int(i));
+            expectEqual(s1.ticks[i], s0.ticks[2 * i]);
+        }
+        (void)m1;
+        // free track runs from the local tempo at its own 1/16
+        expectTrue(free3.rises.size() >= 10);
+        for (auto i : intervals(free3.rises)) expectEqual(i, Sixteenth);
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave freeze: position and cv hold, gate retriggers per pulse, then resumes") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setStep(2, true);
+        freeze.setStep(3, true);
+
+        h.run(Sixteenth * 7, [] (uint32_t) {});
+        auto feed = h.midi.events;
+
+        freeze.clear();
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+
+        GateRecorder r { 0 };
+        std::vector<int> steps;
+        std::vector<float> cvs;
+        h.runSlave(feed, Sixteenth * 7, [&] (uint32_t tick) {
+            size_t before = r.rises.size();
+            r.observe(h, tick);
+            if (r.rises.size() != before) {
+                const auto &e = h.trackEngine(0).as<NoteTrackEngine>();
+                steps.push_back(e.currentStep());
+                cvs.push_back(e.cvOutput(0));
+            }
+        });
+
+        std::vector<int> expectedSteps = { 0, 1, 1, 1, 2, 3 };
+        expectTrue(steps.size() >= expectedSteps.size());
+        for (size_t i = 0; i < expectedSteps.size() && i < steps.size(); ++i) {
+            expectEqual(steps[i], expectedSteps[i]);
+        }
+        for (auto i : intervals(r.rises)) {
+            expectTrue(i >= Sixteenth - 3 && i <= Sixteenth + 3);
+        }
+        expectTrue(cvs.size() >= 5);
+        expectEqual(cvs[2], cvs[1]);
+        expectEqual(cvs[3], cvs[1]);
+        expectTrue(cvs[4] != cvs[1]);
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave reset: master and slave both on step 1 after the reset") {
+        Harness &h = midiHarness();
+        h.project().muxSection().setResetMeasure(1);
+        auto &clock = h.project().muxSection().clockSequence(0);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) clock.setStep(s, 5);
+        const uint32_t bar = h.engine().measureDivisor();
+
+        StepTrace m { 0 };
+        h.run(bar + 200, [&] (uint32_t tick) { m.observe(h, tick); });
+        auto feed = h.midi.events;
+
+        // slave does not use its own reset measure
+        h.project().muxSection().setResetMeasure(0);
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+
+        StepTrace sl { 0 };
+        h.runSlave(feed, bar + 200, [&] (uint32_t tick) { sl.observe(h, tick); });
+
+        // the step played around the reset tick is step 1 (index 0) on both
+        auto stepAfter = [] (const StepTrace &r, uint32_t from) {
+            for (size_t i = 0; i < r.ticks.size(); ++i) {
+                if (r.ticks[i] >= from) return r.steps[i];
+            }
+            return -1;
+        };
+        expectEqual(stepAfter(m, bar), 0);
+        expectEqual(stepAfter(sl, bar), 0);
+        // without the received reset, the slave would be on step 20 % 16 = 4 there
+        size_t n = std::min(m.steps.size(), sl.steps.size());
+        expectTrue(n > 20);
+        for (size_t i = 0; i < n; ++i) expectEqual(sl.steps[i], m.steps[i]);
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave timeout: no clock note for 2 s releases freeze and gates") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) freeze.setStep(s, true);
+        // long gates, so a gate is open when the feed stops
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) h.project().noteSequence(0, 0).step(s).setLength(NoteSequence::Length::Max);
+
+        h.run(Sixteenth * 4, [] (uint32_t) {});
+        auto feed = h.midi.events;
+
+        freeze.clear();
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+
+        // feed only the first 3 sixteenths (the cable is unplugged after that, no freeze note off arrives)
+        bool frozenWhileFed = false;
+        uint32_t lastFedTick = Sixteenth * 3;
+        h.runSlave(feed, Sixteenth * 3 + 20, [&] (uint32_t tick) {
+            if (tick > Sixteenth * 2 && tick <= lastFedTick) frozenWhileFed |= h.engine().muxEngine().frozen();
+        }, lastFedTick, false);
+        expectTrue(frozenWhileFed);
+
+        // 1.5 s later still frozen (gate held until the timeout), after 2 s released
+        h.simulator->wait(1500);
+        expectTrue(h.engine().muxEngine().frozen());
+        h.simulator->wait(700);
+        expectFalse(h.engine().muxEngine().frozen());
+        expectFalse(h.trackEngine(0).gateOutput(0));
+        // the local transport keeps running, only the mux tracks were silenced
+        expectTrue(h.engine().state().running());
+
+        h.simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(10);
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave slow clock (1/1 at 120 BPM, clock notes 2 s apart): freeze stays on") {
+        Harness &h = midiHarness();
+        auto &clock = h.project().muxSection().clockSequence(0);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+            clock.setStep(s, 96);
+            freeze.setStep(s, true);
+        }
+
+        // 10 s on the master: clock notes every 768 ticks (2 s), one freeze note on at the start
+        const uint32_t until = 3840;
+        h.run(until, [] (uint32_t) {});
+        auto feed = h.midi.events;
+
+        clock.clearSteps();
+        freeze.clear();
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+
+        uint32_t firstFrozen = 0, offTicks = 0;
+        bool seen = false;
+        h.runSlave(feed, until, [&] (uint32_t tick) {
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !seen) { seen = true; firstFrozen = tick; }
+            if (seen && !frozen) ++offTicks;
+        });
+        expectTrue(seen);
+        expectTrue(firstFrozen <= 2);
+        if (offTicks) printf("slow clock: freeze off for %u ticks\n", offTicks);
+        expectEqual(offTicks, 0u);
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave stop releases freeze and gates") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) freeze.setStep(s, true);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) h.project().noteSequence(0, 0).step(s).setLength(NoteSequence::Length::Max);
+
+        h.run(Sixteenth * 3, [] (uint32_t) {});
+        auto feed = h.midi.events;
+        // keep only what was sent while running (the master's stop releases the freeze note itself)
+        std::vector<MidiRecorder::Event> running;
+        for (const auto &e : feed) if (e.tick < Sixteenth * 3) running.push_back(e);
+
+        freeze.clear();
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+
+        bool frozen = false, gate = false;
+        h.runSlave(running, Sixteenth * 3 - 10, [&] (uint32_t) {
+            frozen = h.engine().muxEngine().frozen();
+            gate |= h.trackEngine(0).gateOutput(0);
+        }, 0xffffffff, false);
+        expectTrue(frozen);
+        expectTrue(gate);
+
+        h.simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(10);
+        expectFalse(h.engine().state().running());
+        expectFalse(h.engine().muxEngine().frozen());
+        expectFalse(h.trackEngine(0).gateOutput(0));
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave: changed channel and notes on both units stay in sync, mismatch is ignored") {
+        Harness &h = midiHarness();
+        auto &midi = h.project().muxSection().midi();
+        midi.setOutChannel(2);
+        midi.setOutNote(MuxMidiConfig::Clock, 60);
+
+        StepTrace m { 0 };
+        h.run(Sixteenth * 6, [&] (uint32_t tick) { m.observe(h, tick); });
+        auto feed = h.midi.events;
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        // receive settings still on the defaults: nothing steps
+        h.simulator->wait(10);
+        StepTrace none { 0 };
+        h.runSlave(feed, Sixteenth * 6, [&] (uint32_t tick) { none.observe(h, tick); });
+        expectEqual(none.steps.size(), size_t(0));
+
+        midi.setInChannel(2);
+        midi.setInNote(MuxMidiConfig::Clock, 60);
+        h.simulator->wait(10);
+        StepTrace sl { 0 };
+        h.runSlave(feed, Sixteenth * 6, [&] (uint32_t tick) { sl.observe(h, tick); });
+        size_t n = std::min(m.steps.size(), sl.steps.size());
+        expectTrue(n >= 6);
+        for (size_t i = 0; i < n; ++i) expectEqual(sl.steps[i], m.steps[i]);
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+}

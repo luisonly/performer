@@ -14,6 +14,8 @@
 #include "LayoutPage.h"
 #include "MidiOutputPage.h"
 #include "MonitorPage.h"
+#include "MuxSequenceEditPage.h"
+#include "MuxMidiPage.h"
 #include "NoteSequenceEditPage.h"
 #include "NoteSequencePage.h"
 #include "OverviewPage.h"
@@ -60,6 +62,9 @@ struct Pages {
     LogicSequenceEditPage logicSequenceEdit;
     ArpSequencePage arpSequence;
     ArpSequenceEditPage arpSequenceEdit;
+    MuxSequenceEditPage muxClock;
+    MuxSequenceEditPage muxFreeze;
+    MuxMidiPage muxMidi;
     PatternPage pattern;
     PerformerPage performer;
     SongPage song;
@@ -107,6 +112,9 @@ struct Pages {
         logicSequenceEdit(manager, context),
         arpSequence(manager, context),
         arpSequenceEdit(manager, context),
+        muxClock(manager, context, MuxSequenceEditPage::Kind::Clock),
+        muxFreeze(manager, context, MuxSequenceEditPage::Kind::Freeze),
+        muxMidi(manager, context),
         pattern(manager, context),
         performer(manager, context),
         song(manager, context),

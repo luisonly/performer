@@ -7,6 +7,7 @@
 #include "LogicSequence.h"
 #include "LogicTrack.h"
 #include "MidiCvTrack.h"
+#include "MuxSection.h"
 #include "StochasticSequence.h"
 #include "StochasticTrack.h"
 #include "Track.h"
@@ -125,6 +126,8 @@ private:
                 ArpSequence arp;
             } data;
         } sequences[CONFIG_TRACK_COUNT];
+        MuxClockSequence muxClock;
+        MuxFreezeSequence muxFreeze;
     };
 
     Project &_project;

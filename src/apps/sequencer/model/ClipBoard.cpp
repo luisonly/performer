@@ -93,6 +93,8 @@ void ClipBoard::copyArpSequenceSteps(const ArpSequence &sequence, const Selected
 void ClipBoard::copyPattern(int patternIndex) {
     _type = Type::Pattern;
     auto &pattern = _container.as<Pattern>();
+    pattern.muxClock = _project.muxSection().clockSequence(patternIndex);
+    pattern.muxFreeze = _project.muxSection().freezeSequence(patternIndex);
     for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
         const auto &track = _project.track(trackIndex);
         pattern.sequences[trackIndex].trackMode = track.trackMode();
@@ -209,6 +211,8 @@ void ClipBoard::pastePattern(int patternIndex) const {
     if (canPastePattern()) {
         Model::WriteLock lock;
         const auto &pattern = _container.as<Pattern>();
+        _project.muxSection().clockSequence(patternIndex) = pattern.muxClock;
+        _project.muxSection().freezeSequence(patternIndex) = pattern.muxFreeze;
         for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
             auto &track = _project.track(trackIndex);
             if (track.trackMode() == pattern.sequences[trackIndex].trackMode) {

@@ -227,9 +227,11 @@ void TrackPage::setTrack(Track &track) {
         break;
     }
 
+    _muxTrackListModel.set(*newListModel, track);
+
     if (newListModel != _listModel) {
         _listModel = newListModel;
-        setListModel(*_listModel);
+        setListModel(_muxTrackListModel);
     }
 }
 
@@ -267,7 +269,7 @@ bool TrackPage::contextActionEnabled(int index) const {
     case ContextAction::Paste:
         return _model.clipBoard().canPasteTrack();
     case ContextAction::Route:
-        return _listModel->routingTarget(selectedRow()) != Routing::Target::None;
+        return _muxTrackListModel.routingTarget(selectedRow()) != Routing::Target::None;
     default:
         return true;
     }
@@ -294,5 +296,5 @@ void TrackPage::pasteTrackSetup() {
 }
 
 void TrackPage::initRoute() {
-    _manager.pages().top.editRoute(_listModel->routingTarget(selectedRow()), _project.selectedTrackIndex());
+    _manager.pages().top.editRoute(_muxTrackListModel.routingTarget(selectedRow()), _project.selectedTrackIndex());
 }

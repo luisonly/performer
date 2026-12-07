@@ -12,6 +12,7 @@
 #include "UserScale.h"
 #include "Routing.h"
 #include "MidiOutput.h"
+#include "MuxSection.h"
 #include "Serialize.h"
 #include "FileDefs.h"
 
@@ -408,6 +409,14 @@ public:
     const MidiOutput &midiOutput() const { return _midiOutput; }
           MidiOutput &midiOutput()       { return _midiOutput; }
 
+    // muxSection
+
+    const MuxSection &muxSection() const { return _muxSection; }
+          MuxSection &muxSection()       { return _muxSection; }
+
+    // pattern the mux section currently plays (follows track 1)
+    int muxPatternIndex() const { return _playState.trackState(MuxSection::PatternTrackIndex).pattern(); }
+
     const int stepsToStop() const { return _stepsToStop;}
           int stepsToStop()       { return _stepsToStop; }
 
@@ -705,6 +714,7 @@ private:
     PlayState _playState;
     Routing _routing;
     MidiOutput _midiOutput;
+    MuxSection _muxSection;
 
     uint8_t _stepsToStop;
     uint8_t _recordDelay;

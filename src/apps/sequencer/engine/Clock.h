@@ -17,6 +17,10 @@ public:
         Auto,
         Master,
         Slave,
+        // follows a remote mux section (doc/MUX_MIDI_SYNC_SPEC.md, 4): the master timer runs at the local tempo,
+        // started/stopped only by MIDI start/stop/continue; MIDI clock and the clock input are ignored,
+        // local play is blocked
+        MuxSlave,
     };
 
     enum Event {
@@ -95,6 +99,11 @@ private:
     void onClockTimerTick();
 
     void resetTicks();
+
+    // master timer control without the mode checks of the public master functions
+    void doMasterStart();
+    void doMasterStop();
+    void doMasterContinue();
     void requestStart();
     void requestStop();
     void requestContinue();

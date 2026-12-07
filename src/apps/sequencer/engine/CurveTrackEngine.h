@@ -20,6 +20,7 @@ public:
 
     virtual void reset() override;
     virtual void restart() override;
+    virtual void releaseGates() override;
     virtual TickResult tick(uint32_t tick) override;
     virtual void update(float dt) override;
 
@@ -50,7 +51,8 @@ public:
     }
 
 private:
-    void triggerStep(uint32_t tick, uint32_t divisor);
+    // gateOnly: retrigger the gate pattern without re-evaluating the step (used while the mux section is frozen)
+    void triggerStep(uint32_t tick, uint32_t divisor, bool gateOnly = false);
     void updateOutput(uint32_t relativeTick, uint32_t divisor);
 
     bool isRecording() const;
@@ -72,6 +74,8 @@ private:
     SequenceState _sequenceState;
     int _currentStep;
     float _currentStepFraction;
+    // position within the current step when clocked by the mux section (stops while frozen)
+    uint32_t _muxPhase = 0;
     bool _shapeVariation;
     CurveTrack::FillMode _fillMode;
 

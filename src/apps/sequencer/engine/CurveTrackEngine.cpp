@@ -39,6 +39,8 @@ static bool evalGate(const CurveSequence::Step &step, int probabilityBias) {
 }
 
 void CurveTrackEngine::reset() {
+    resetMuxClock();
+    _muxPhase = 0;
     _sequenceState.reset();
     _currentStep = -1;
     _currentStepFraction = 0.f;
@@ -53,7 +55,16 @@ void CurveTrackEngine::reset() {
     changePattern();
 }
 
+void CurveTrackEngine::releaseGates() {
+    _gateQueue.clear();
+    _activity = false;
+    _gateOutput = false;
+    _engine.midiOutputEngine().sendGate(_track.trackIndex(), false);
+}
+
 void CurveTrackEngine::restart() {
+    resetMuxClock();
+    _muxPhase = 0;
     _sequenceState.reset();
     _currentStep = -1;
     _currentStepFraction = 0.f;
@@ -68,13 +79,54 @@ TrackEngine::TickResult CurveTrackEngine::tick(uint32_t tick) {
         _linkData = *linkData;
         _sequenceState = *linkData->sequenceState;
 
-        updateRecording(linkData->relativeTick, linkData->divisor);
+        // linked to a mux clocked track that is frozen: hold position and output, retrigger gates only
+        bool hold = usesMuxClock() && muxFrozen() && _currentStep >= 0;
 
-        if (linkData->relativeTick % linkData->divisor == 0) {
-            triggerStep(tick, linkData->divisor);
+        if (!hold) {
+            updateRecording(linkData->relativeTick, linkData->divisor);
         }
 
-        updateOutput(linkData->relativeTick, linkData->divisor);
+        if (linkData->relativeTick % linkData->divisor == 0) {
+            triggerStep(tick, linkData->divisor, hold);
+        }
+
+        if (!hold) {
+            updateOutput(linkData->relativeTick, linkData->divisor);
+        }
+    } else if (usesMuxClock()) {
+        // clocked by the mux section: step interval = clock value * 8 * mux div, recomputed every tick
+        auto muxStep = muxTick();
+        uint32_t interval = _muxInterval;
+        bool started = _sequenceState.step() >= 0;
+        bool holding = started && muxFrozen();
+
+        if (muxStep == MuxStep::Advance || (muxStep == MuxStep::Hold && !started)) {
+            // record the step that just ended, then advance
+            updateRecording(0, interval);
+            _muxPhase = 0;
+            _sequenceState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+            triggerStep(tick, interval);
+            holding = false;
+        } else if (muxStep == MuxStep::Hold) {
+            // freeze: retrigger the held step's gates
+            triggerStep(tick, interval, true);
+        } else if (!holding) {
+            ++_muxPhase;
+        }
+
+        uint32_t phase = std::min(_muxPhase, interval - 1);
+
+        // freeze: curve phase stops, output holds its current value
+        if (!holding) {
+            if (muxStep == MuxStep::None) {
+                updateRecording(phase, interval);
+            }
+            updateOutput(phase, interval);
+        }
+
+        _linkData.divisor = interval;
+        _linkData.relativeTick = _muxCounter;
+        _linkData.sequenceState = &_sequenceState;
     } else {
         uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
         uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
@@ -165,19 +217,23 @@ void CurveTrackEngine::changePattern() {
     _fillSequence = &_curveTrack.sequence(std::min(pattern() + 1, CONFIG_PATTERN_COUNT - 1));
 }
 
-void CurveTrackEngine::triggerStep(uint32_t tick, uint32_t divisor) {
+void CurveTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool gateOnly) {
     int rotate = _curveTrack.rotate();
     int shapeProbabilityBias = _curveTrack.shapeProbabilityBias();
     int gateProbabilityBias = _curveTrack.gateProbabilityBias();
 
     const auto &sequence = *_sequence;
-    _currentStep = SequenceUtils::rotateStep(_sequenceState.step(), sequence.firstStep(), sequence.lastStep(), rotate);
+    if (!gateOnly) {
+        _currentStep = SequenceUtils::rotateStep(_sequenceState.step(), sequence.firstStep(), sequence.lastStep(), rotate);
+    }
     const auto &step = sequence.step(_currentStep);
 
-    _shapeVariation = evalShapeVariation(step, shapeProbabilityBias);
+    if (!gateOnly) {
+        _shapeVariation = evalShapeVariation(step, shapeProbabilityBias);
 
-    bool fillStep = fill() && (rng.nextRange(100) < uint32_t(fillAmount()));
-    _fillMode = fillStep ? _curveTrack.fillMode() : CurveTrack::FillMode::None;
+        bool fillStep = fill() && (rng.nextRange(100) < uint32_t(fillAmount()));
+        _fillMode = fillStep ? _curveTrack.fillMode() : CurveTrack::FillMode::None;
+    }
 
     // Trigger gate pattern
     int gate = step.gate();

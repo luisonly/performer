@@ -23,6 +23,7 @@ Engine::Engine(Model &model, ClockTimer &clockTimer, Adc &adc, Dac &dac, Dio &di
     _cvOutput(dac, model.settings().calibration()),
     _clock(clockTimer),
     _midiOutputEngine(*this, model),
+    _muxEngine(*this, model),
     _routingEngine(*this, model)
 {
     _cvOutputOverrideValues.fill(0.f);
@@ -101,6 +102,7 @@ void Engine::update() {
         case Clock::Stop:
             // DBG("STOP");
             _state.setRunning(false);
+            _muxEngine.stop();
             break;
         case Clock::Continue:
             // DBG("CONTINUE");
@@ -136,12 +138,25 @@ void Engine::update() {
     // update routings
     _routingEngine.update();
 
+    // mux slave timeout
+    _muxEngine.update(dt);
+
     uint32_t tick;
     while (_clock.checkTick(&tick)) {
         _tick = tick;
 
         // update play state
         updatePlayState(true);
+
+        // tick mux section before the tracks, so following tracks see this tick's clock value and freeze state
+        if (_muxEngine.tick(tick)) {
+            // mux reset measure fired: mux following tracks go back to their first step, played on this tick
+            for (auto trackEngine : _trackEngines) {
+                if (trackEngine->usesMuxClock()) {
+                    trackEngine->restart();
+                }
+            }
+        }
 
         // tick track engines
         for (size_t trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
@@ -378,6 +393,15 @@ bool Engine::sendMidi(MidiPort port, uint8_t cable, const MidiMessage &message) 
     return false;
 }
 
+void Engine::releaseMuxGates() {
+    for (auto trackEngine : _trackEngines) {
+        if (trackEngine->usesMuxClock()) {
+            trackEngine->releaseGates();
+        }
+    }
+    updateTrackOutputs();
+}
+
 bool Engine::midiProgramChangesEnabled() {
     return _project.midiIntegrationProgramChangesEnabled()
         && trackPatternsConsistent()
@@ -513,6 +537,8 @@ void Engine::updateTrackOutputs() {
 }
 
 void Engine::reset() {
+    _muxEngine.reset();
+
     for (auto trackEngine : _trackEngines) {
         trackEngine->reset();
     }
@@ -822,6 +848,11 @@ void Engine::receiveMidi(MidiPort port, uint8_t cable, const MidiMessage &messag
         return;
     }
 
+    // mux slave: control notes drive the mux following tracks, consumed before anything else sees them
+    if (_muxEngine.receiveMidi(port, message)) {
+        return;
+    }
+
     // handle program changes
     if (message.isProgramChange() && _project.midiIntegrationProgramChangesEnabled()) {
         auto &playState = _project.playState();
@@ -998,6 +1029,9 @@ void Engine::updateClockSetup() {
         break;
     case ClockSetup::Mode::Slave:
         _clock.setMode(Clock::Mode::Slave);
+        break;
+    case ClockSetup::Mode::MuxSlave:
+        _clock.setMode(Clock::Mode::MuxSlave);
         break;
     case ClockSetup::Mode::Last:
         break;

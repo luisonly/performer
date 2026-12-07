@@ -22,6 +22,7 @@ public:
 
     virtual void reset() override;
     virtual void restart() override;
+    virtual void releaseGates() override;
     virtual TickResult tick(uint32_t tick) override;
     virtual void update(float dt) override;
 
@@ -71,7 +72,8 @@ public:
  
 
 private:
-    void triggerStep(uint32_t tick, uint32_t divisor, bool nextStep);
+    // gateOnly: retrigger the gate pattern but keep the CV (used while the mux section is frozen)
+    void triggerStep(uint32_t tick, uint32_t divisor, bool nextStep, bool gateOnly = false);
     void triggerStep(uint32_t tick, uint32_t divisor);
     void recordStep(uint32_t tick, uint32_t divisor);
     int noteFromMidiNote(uint8_t midiNote) const;

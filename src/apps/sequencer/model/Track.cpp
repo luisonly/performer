@@ -1,9 +1,12 @@
 #include "Track.h"
 #include "Project.h"
+#include "ProjectVersion.h"
 
 void Track::clear() {
     _trackMode = TrackMode::Default;
     _linkTrack = -1;
+    setClockSource(ClockSource::Mux);
+    setMuxDiv(1);
 
     initContainer();
 }
@@ -101,6 +104,8 @@ void Track::cvOutputName(int index, StringBuilder &str) const {
 void Track::write(VersionedSerializedWriter &writer) const {
     writer.writeEnum(_trackMode, trackModeSerialize);
     writer.write(_linkTrack);
+    writer.write(_clockSource);
+    writer.write(_muxDiv);
 
     switch (_trackMode) {
     case TrackMode::Note:
@@ -129,6 +134,17 @@ void Track::write(VersionedSerializedWriter &writer) const {
 void Track::read(VersionedSerializedReader &reader) {
     reader.readEnum(_trackMode, trackModeSerialize);
     reader.read(_linkTrack);
+
+    // projects saved before the mux section existed load with every track on its own clock, so they sound the same
+    if (reader.dataVersion() < ProjectVersion::Version40) {
+        _clockSource = ClockSource::Track;
+        _muxDiv = 1;
+    } else {
+        reader.read(_clockSource);
+        reader.read(_muxDiv);
+        setClockSource(_clockSource);
+        setMuxDiv(_muxDiv);
+    }
 
     initContainer();
 

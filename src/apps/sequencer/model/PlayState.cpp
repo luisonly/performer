@@ -191,6 +191,9 @@ void PlayState::createSnapshot() {
 
     cancelPatternRequests();
 
+    // mux section follows the pattern of its pattern track
+    _project.muxSection().copyPattern(trackState(MuxSection::PatternTrackIndex).pattern(), SnapshotPatternIndex);
+
     for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
         int trackPatternIndex = trackState(trackIndex).pattern();
         _snapshot.lastTrackPatternIndex[trackIndex] = trackPatternIndex;
@@ -224,6 +227,9 @@ void PlayState::commitSnapshot(int targetPattern) {
     for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
         int trackPatternIndex = targetPattern >= 0 ? targetPattern : _snapshot.lastTrackPatternIndex[trackIndex];
         _project.track(trackIndex).copyPattern(SnapshotPatternIndex, trackPatternIndex);
+        if (trackIndex == MuxSection::PatternTrackIndex) {
+            _project.muxSection().copyPattern(SnapshotPatternIndex, trackPatternIndex);
+        }
         selectTrackPatternUnsafe(trackIndex, trackPatternIndex);
     }
 

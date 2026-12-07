@@ -163,6 +163,8 @@ static float evalStepNote(const LogicSequence::Step &step, int probabilityBias, 
 
 void LogicTrackEngine::reset() {
     _freeRelativeTick = 0;
+    _currentStageRepeat = 1;
+    resetMuxClock();
     _sequenceState.reset();
     _currentStep = -1;
     _prevCondition = false;
@@ -180,8 +182,17 @@ void LogicTrackEngine::reset() {
     changePattern();
 }
 
+void LogicTrackEngine::releaseGates() {
+    _gateQueue.clear();
+    _activity = false;
+    _gateOutput = false;
+    _engine.midiOutputEngine().sendGate(_track.trackIndex(), false);
+}
+
 void LogicTrackEngine::restart() {
     _freeRelativeTick = 0;
+    _currentStageRepeat = 1;
+    resetMuxClock();
     _sequenceState.reset();
     _currentStep = -1;
 }
@@ -217,8 +228,32 @@ TrackEngine::TickResult LogicTrackEngine::tick(uint32_t tick) {
 
         if (linkData->relativeTick % linkData->divisor == 0) {
             recordStep(tick, linkData->divisor);
-            triggerStep(tick, linkData->divisor);
+            // linked to a mux clocked track that is frozen: hold the step, retrigger its gate only
+            bool hold = usesMuxClock() && muxFrozen() && _currentStep >= 0;
+            triggerStep(tick, linkData->divisor, false, hold);
         }
+    } else if (usesMuxClock()) {
+        // clocked by the mux section: step interval = clock value * 8 * mux div, recomputed every tick
+        auto muxStep = muxTick();
+        uint32_t interval = _muxInterval;
+
+        if (muxStep == MuxStep::Hold && _sequenceState.step() >= 0) {
+            // freeze: position stays put, CV holds, the held step's gate is retriggered
+            triggerStep(tick, interval, false, true);
+        } else if (muxStep != MuxStep::None) {
+            if (_currentStageRepeat == 1) {
+                _sequenceState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+            }
+
+            const auto &step = sequence.step(_sequenceState.step());
+            bool isLastStageStep = (int(step.stageRepeats() + 1) - int(_currentStageRepeat)) <= 0;
+            triggerStep(tick, interval);
+            _currentStageRepeat = isLastStageStep ? 1 : _currentStageRepeat + 1;
+        }
+
+        _linkData.divisor = interval;
+        _linkData.relativeTick = _muxCounter;
+        _linkData.sequenceState = &_sequenceState;
     } else {
         uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
         uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
@@ -434,7 +469,7 @@ void LogicTrackEngine::setMonitorStep(int index) {
         _stepRecorder.setStepIndex(index);
     }
 }
-void LogicTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNextStep) {
+void LogicTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNextStep, bool gateOnly) {
     int octave = _logicTrack.octave();
     int transpose = _logicTrack.transpose();
     int rotate = _logicTrack.rotate();
@@ -462,6 +497,10 @@ void LogicTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNext
     const auto &step = evalSequence.step(stepIndex);
 
     int gateOffset = ((int) divisor * step.gateOffset()) / (LogicSequence::GateOffset::Max + 1);
+    // the mux interval of the next step is not known in advance, so negative gate offsets are not supported
+    if (gateOffset < 0 && usesMuxClock()) {
+        gateOffset = 0;
+    }
     uint32_t stepTick = (int) tick + gateOffset;
 
     bool stepGate = evalStepGate(step, _logicTrack.gateProbabilityBias());
@@ -625,6 +664,10 @@ void LogicTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNext
             _gateQueue.pushReplace({ Groove::applySwing(stepTick, swing()), true });
             _gateQueue.pushReplace({ Groove::applySwing(stepTick + stepLength, swing()), false });
         }
+    }
+
+    if (gateOnly) {
+        return;
     }
 
     if (stepGate || _logicTrack.cvUpdateMode() == LogicTrack::CvUpdateMode::Always) {

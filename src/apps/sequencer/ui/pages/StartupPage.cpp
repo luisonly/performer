@@ -34,15 +34,16 @@ void StartupPage::draw(Canvas &canvas) {
     canvas.setColor(Color::Bright);
 
     canvas.setFont(Font::Small);
-    canvas.drawTextCentered(0, 0, Width, 32, "PERFORMER");
+    canvas.drawTextCentered(0, 0, Width, 24, "THE MUX");
     canvas.setFont(Font::Tiny);
-    canvas.drawTextCentered(0, 20, Width, 8, "mebitek custom firmware");
+    canvas.drawTextCentered(0, 18, Width, 8, "Trasto Nueve Vidas Custom Firmware");
+    canvas.drawTextCentered(0, 27, Width, 8, "The future is NOW!");
 
     canvas.setFont(Font::Tiny);
-    canvas.drawTextCentered(0, 32, Width, 32, "LOADING ...");
+    canvas.drawTextCentered(0, 40, Width, 24, "LOADING ...");
 
     int w = std::floor(relTime() * Width);
-    canvas.fillRect(0, 32 - 2, w, 4);
+    canvas.fillRect(0, 38 - 2, w, 4);
 }
 
 void StartupPage::updateLeds(Leds &leds) {

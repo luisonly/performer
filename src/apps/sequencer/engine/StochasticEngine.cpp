@@ -160,6 +160,8 @@ static float evalStepNote(const StochasticSequence::Step &step, int probabilityB
 
 void StochasticEngine::reset() {
     _freeRelativeTick = 0;
+    resetMuxClock();
+    _muxStepIndex = 0;
     _sequenceState.reset();
     _currentStep = -1;
     _prevCondition = false;
@@ -177,8 +179,17 @@ void StochasticEngine::reset() {
     changePattern();
 }
 
+void StochasticEngine::releaseGates() {
+    _gateQueue.clear();
+    _activity = false;
+    _gateOutput = false;
+    _engine.midiOutputEngine().sendGate(_track.trackIndex(), false);
+}
+
 void StochasticEngine::restart() {
     _freeRelativeTick = 0;
+    resetMuxClock();
+    _muxStepIndex = 0;
     _sequenceState.reset();
     _currentStep = -1;
     rng = Random(time(NULL));    
@@ -194,9 +205,48 @@ TrackEngine::TickResult StochasticEngine::tick(uint32_t tick) {
         _sequenceState = *linkData->sequenceState;
 
         if (linkData->relativeTick % linkData->divisor == 0) {
-            recordStep(tick, linkData->divisor);
-            triggerStep(tick, linkData->divisor);
+            if (usesMuxClock()) {
+                // linked to a mux clocked track: count steps, hold while frozen
+                if (muxFrozen() && _muxStepIndex > 0) {
+                    retriggerHeldStep(tick, linkData->divisor);
+                } else {
+                    recordStep(tick, linkData->divisor);
+                    triggerStep(tick, linkData->divisor);
+                    ++_muxStepIndex;
+                }
+            } else {
+                recordStep(tick, linkData->divisor);
+                triggerStep(tick, linkData->divisor);
+            }
         }
+    } else if (usesMuxClock()) {
+        // clocked by the mux section: step interval = clock value * 8 * mux div, recomputed every tick
+        auto muxStep = muxTick();
+        uint32_t interval = _muxInterval;
+
+        if (muxStep == MuxStep::Hold && _muxStepIndex > 0) {
+            // freeze: position stays put, CV holds, the held step's gate is retriggered
+            retriggerHeldStep(tick, interval);
+        } else if (muxStep != MuxStep::None) {
+            if (sequence.useLoop()) {
+                _sequenceState.calculateNextStepAligned(
+                        _muxStepIndex,
+                        sequence.runMode(),
+                        sequence.sequenceFirstStep(),
+                        sequence.sequenceLastStep(),
+                        rng
+                );
+                triggerStep(tick, interval, true);
+            } else {
+                _sequenceState.advanceAligned(_muxStepIndex, sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+                triggerStep(tick, interval);
+            }
+            ++_muxStepIndex;
+        }
+
+        _linkData.divisor = interval;
+        _linkData.relativeTick = _muxCounter;
+        _linkData.sequenceState = &_sequenceState;
     } else {
         uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
         uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
@@ -381,7 +431,8 @@ void StochasticEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNext
 
     uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
     uint32_t relativeTick = resetDivisor == 0 ? tick : tick % resetDivisor;
-    auto abstoluteStep = relativeTick / divisor;
+    // when clocked by the mux section the interval varies, so steps are counted instead
+    uint32_t abstoluteStep = usesMuxClock() ? _muxStepIndex : relativeTick / divisor;
     
     _index = abstoluteStep % sequence.sequenceLength();
 
@@ -453,6 +504,9 @@ void StochasticEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNext
         _currentStep = stepIndex;   
         
         int gateOffset = ((int) divisor * step.gateOffset()) / (StochasticSequence::GateOffset::Max + 1);
+        if (gateOffset < 0 && usesMuxClock()) {
+            gateOffset = 0;
+        }
         stepTick = (int) tick + gateOffset;
 
         stepGate = evalStepGate(step, _stochasticTrack.gateProbabilityBias()) || useFillGates;
@@ -530,6 +584,9 @@ void StochasticEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNext
         step = subArray.at(_index).step();
 
         int gateOffset = ((int) divisor * step.gateOffset()) / (StochasticSequence::GateOffset::Max + 1);
+        if (gateOffset < 0 && usesMuxClock()) {
+            gateOffset = 0;
+        }
         stepTick = (int) tick + gateOffset;
         noteValue = subArray.at(_index).noteValue();
         stepLength = subArray.at(_index).stepLength();
@@ -584,6 +641,32 @@ int StochasticEngine::getNextWeightedPitch(std::vector<StochasticStep> distr, in
 
 void StochasticEngine::triggerStep(uint32_t tick, uint32_t divisor) {
     triggerStep(tick, divisor, false);
+}
+
+void StochasticEngine::retriggerHeldStep(uint32_t tick, uint32_t divisor) {
+    if (_currentStep < 0) {
+        return;
+    }
+
+    const auto &step = _sequence->step(_currentStep);
+    if (!evalStepGate(step, _stochasticTrack.gateProbabilityBias())) {
+        return;
+    }
+
+    uint32_t stepLength = (divisor * evalStepLength(step, _stochasticTrack.lengthBias())) / StochasticSequence::Length::Range;
+    int stepRetrigger = evalStepRetrigger(step, _stochasticTrack.retriggerProbabilityBias());
+    if (stepRetrigger > 1) {
+        uint32_t retriggerLength = divisor / stepRetrigger;
+        uint32_t retriggerOffset = 0;
+        while (stepRetrigger-- > 0 && retriggerOffset <= stepLength) {
+            _gateQueue.pushReplace({ tick + retriggerOffset, true });
+            _gateQueue.pushReplace({ tick + retriggerOffset + retriggerLength / 2, false });
+            retriggerOffset += retriggerLength;
+        }
+    } else {
+        _gateQueue.pushReplace({ tick, true });
+        _gateQueue.pushReplace({ tick + stepLength, false });
+    }
 }
 
 void StochasticEngine::recordStep(uint32_t tick, uint32_t divisor) {

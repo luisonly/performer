@@ -206,6 +206,7 @@ int ArpTrackEngine::getNextWeightedPitch(std::vector<ArpStep> distr, int notesPe
 
 void ArpTrackEngine::reset() {
     _freeRelativeTick = 0;
+    resetMuxClock();
     _sequenceState.reset();
     _currentStep = -1;
     _prevCondition = false;
@@ -240,8 +241,16 @@ void ArpTrackEngine::reset() {
     }
 }
 
+void ArpTrackEngine::releaseGates() {
+    _gateQueue.clear();
+    _activity = false;
+    _gateOutput = false;
+    _engine.midiOutputEngine().sendGate(_track.trackIndex(), false);
+}
+
 void ArpTrackEngine::restart() {
     _freeRelativeTick = 0;
+    resetMuxClock();
     _sequenceState.reset();
     _currentStep = -1;
 }
@@ -261,8 +270,29 @@ TrackEngine::TickResult ArpTrackEngine::tick(uint32_t tick) {
             if (abstoluteStep == 0 ||abstoluteStep >= _model.project().recordDelay()+1) {
                     recordStep(tick+1, linkData->divisor);
                 }
-            triggerStep(tick, linkData->divisor);
+            // linked to a mux clocked track that is frozen: hold the note, retrigger its gate only
+            if (usesMuxClock() && muxFrozen() && _currentStep >= 0) {
+                retriggerHeldStep(tick, linkData->divisor);
+            } else {
+                triggerStep(tick, linkData->divisor);
+            }
         }
+    } else if (usesMuxClock()) {
+        // clocked by the mux section (also in midi keyboard mode): step interval = clock value * 8 * mux div
+        auto muxStep = muxTick();
+        uint32_t interval = _muxInterval;
+
+        if (muxStep == MuxStep::Hold && _currentStep >= 0) {
+            // freeze: the arp does not advance, CV holds, the held note's gate is retriggered
+            retriggerHeldStep(tick, interval);
+        } else if (muxStep != MuxStep::None) {
+            recordStep(tick + 1, interval);
+            triggerStep(tick, interval);
+        }
+
+        _linkData.divisor = interval;
+        _linkData.relativeTick = _muxCounter;
+        _linkData.sequenceState = &_sequenceState;
     } else {
 
         uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
@@ -557,6 +587,10 @@ void ArpTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNextSt
     const auto &step = evalSequence.step(sequenceStepIndex);
 
     int gateOffset = ((int) divisor * step.gateOffset()) / (ArpSequence::GateOffset::Max + 1);
+    // the mux interval of the next step is not known in advance, so negative gate offsets are not supported
+    if (gateOffset < 0 && usesMuxClock()) {
+        gateOffset = 0;
+    }
     uint32_t stepTick = (int) tick + gateOffset;
 
     bool stepGate= false;
@@ -606,6 +640,35 @@ void ArpTrackEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNextSt
 
 void ArpTrackEngine::triggerStep(uint32_t tick, uint32_t divisor) {
     triggerStep(tick, divisor, false);
+}
+
+void ArpTrackEngine::retriggerHeldStep(uint32_t tick, uint32_t divisor) {
+    if (_currentStep < 0 || _noteIndex < 0 || _noteIndex >= int(_notes.size())) {
+        return;
+    }
+
+    const auto &step = _sequence->step(_currentStep);
+    bool stepGate = _notes.at(_noteIndex).type == Type::MIDI ?
+        evalMIDIStepGate(step, _arpTrack.gateProbabilityBias()) :
+        evalStepGate(step, _arpTrack.gateProbabilityBias());
+    if (!stepGate) {
+        return;
+    }
+
+    uint32_t stepLength = (divisor * evalStepLength(step, _arpTrack.lengthBias())) / ArpSequence::Length::Range;
+    int stepRetrigger = evalStepRetrigger(step, _arpTrack.retriggerProbabilityBias());
+    if (stepRetrigger > 1) {
+        uint32_t retriggerLength = divisor / stepRetrigger;
+        uint32_t retriggerOffset = 0;
+        while (stepRetrigger-- > 0 && retriggerOffset <= stepLength) {
+            _gateQueue.pushReplace({ tick + retriggerOffset, true });
+            _gateQueue.pushReplace({ tick + retriggerOffset + retriggerLength / 2, false });
+            retriggerOffset += retriggerLength;
+        }
+    } else {
+        _gateQueue.pushReplace({ tick, true });
+        _gateQueue.pushReplace({ tick + stepLength, false });
+    }
 }
 
 void ArpTrackEngine::recordStep(uint32_t tick, uint32_t divisor) {

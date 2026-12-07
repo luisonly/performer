@@ -18,6 +18,9 @@ public:
         Auto = 0,
         Master,
         Slave,
+        // follows a master's mux section via MIDI control notes, ignores MIDI clock,
+        // transport from MIDI start/stop/continue, free tracks run from the local tempo
+        MuxSlave,
         Last
     };
 
@@ -26,6 +29,7 @@ public:
         case Mode::Auto:    return "Auto";
         case Mode::Master:  return "Master";
         case Mode::Slave:   return "Slave";
+        case Mode::MuxSlave: return "MuxSlave";
         case Mode::Last:    break;
         }
         return nullptr;

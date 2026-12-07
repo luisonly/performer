@@ -8,6 +8,7 @@
 #include "ui/model/StochasticTrackListModel.h"
 #include "ui/model/LogicTrackListModel.h"
 #include "ui/model/ArpTrackListModel.h"
+#include "ui/model/MuxTrackListModel.h"
 
 
 class TrackPage : public ListPage {
@@ -41,6 +42,8 @@ private:
     StochasticTrackListModel _stochasticTrackListModel;
     LogicTrackListModel _logicTrackListModel;
     ArpTrackListModel _arpTrackListModel;
+    // wraps _listModel and appends the mux section rows (clock source, mux div)
+    MuxTrackListModel _muxTrackListModel;
 
     Track *_track;
     

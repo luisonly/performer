@@ -1,0 +1,320 @@
+#include "MuxEngine.h"
+
+#include "Engine.h"
+
+#include <algorithm>
+
+MuxEngine::MuxEngine(Engine &engine, Model &model) :
+    _engine(engine),
+    _model(model)
+{
+    reset();
+}
+
+void MuxEngine::reset() {
+    _clockState.reset();
+    _freezeState.reset();
+    _pulseCounter = 0;
+    _pulseStarted = false;
+    _lastFrozen = false;
+    allNotesOff();
+    resetRemote();
+}
+
+void MuxEngine::stop() {
+    allNotesOff();
+    _lastFrozen = false;
+    if (remote()) {
+        releaseRemote();
+    }
+}
+
+bool MuxEngine::tick(uint32_t tick) {
+    if (remote()) {
+        // local mux section bypassed, nothing is sent
+        allNotesOff();
+        return tickRemote(tick);
+    }
+
+    // mux reset measure: sequences count ticks from the last mux reset
+    uint32_t muxResetDivisor = _model.project().muxSection().resetMeasure() * _engine.measureDivisor();
+    uint32_t sequenceTick = muxResetDivisor == 0 ? tick : tick % muxResetDivisor;
+    bool muxReset = muxResetDivisor != 0 && sequenceTick == 0;
+
+    tickSequence(_clockState, clockSequence(), sequenceTick);
+    tickSequence(_freezeState, freezeSequence(), sequenceTick);
+
+    if (muxReset) {
+        _pulseStarted = false;
+    }
+
+    tickMidi(muxReset);
+
+    return muxReset;
+}
+
+// same stepping as an aligned track sequence: own divisor, run mode and reset measure
+template<typename Sequence>
+void MuxEngine::tickSequence(SequenceState &state, const Sequence &sequence, uint32_t tick) {
+    uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
+    uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
+    uint32_t relativeTick = resetDivisor == 0 ? tick : tick % resetDivisor;
+
+    if (relativeTick == 0) {
+        state.reset();
+    }
+
+    if (relativeTick % divisor == 0) {
+        state.advanceAligned(relativeTick / divisor, sequence.runMode(), sequence.firstStep(), sequence.lastStep(), _rng);
+    }
+}
+
+int MuxEngine::clockValue() const {
+    const auto &sequence = clockSequence();
+    int step = _clockState.step();
+    // before the first step (or after pattern edits moved the range), use the first step
+    if (step < 0 || step >= CONFIG_STEP_COUNT) {
+        step = sequence.firstStep();
+    }
+    return sequence.step(step);
+}
+
+bool MuxEngine::frozen() const {
+    if (remote()) {
+        // the last freeze state received, applied while clock notes arrive
+        return _remoteFrozen && !_remoteTimedOut;
+    }
+    int step = _freezeState.step();
+    if (step < 0 || step >= CONFIG_STEP_COUNT) {
+        return false;
+    }
+    return freezeSequence().step(step);
+}
+
+//----------------------------------------
+// mux midi out
+//----------------------------------------
+
+bool MuxEngine::sendEnabled() const {
+    const auto &project = _model.project();
+    // a mux slave follows a remote mux section, it does not echo it
+    return project.muxSection().midi().sendEnabled() && project.clockSetup().mode() != ClockSetup::Mode::MuxSlave;
+}
+
+void MuxEngine::tickMidi(bool muxReset) {
+    // release clock / reset notes after half a pulse interval
+    for (int i = 0; i < MuxMidiConfig::ControlCount; ++i) {
+        auto &sounding = _sounding[i];
+        if (sounding.ports && sounding.offCountdown > 0 && --sounding.offCountdown == 0) {
+            noteOff(MuxMidiConfig::Control(i));
+        }
+    }
+
+    // pulse clock (mux div 1), stepped even when not sending so it is in phase when sending is enabled
+    uint32_t interval = uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit;
+    bool pulse = !_pulseStarted || ++_pulseCounter >= interval;
+    if (pulse) {
+        _pulseCounter = 0;
+        _pulseStarted = true;
+    }
+
+    bool frozen = this->frozen();
+    bool freezeChanged = frozen != _lastFrozen;
+    _lastFrozen = frozen;
+
+    if (!sendEnabled()) {
+        // release whatever is still sounding, e.g. when sending was turned off while freeze was held
+        allNotesOff();
+        return;
+    }
+
+    uint32_t offTicks = std::max(uint32_t(1), interval / 2);
+
+    // reset goes out before the clock pulse of the same tick
+    if (muxReset) {
+        noteOn(MuxMidiConfig::Reset);
+        _sounding[MuxMidiConfig::Reset].offCountdown = offTicks;
+    }
+    if (pulse) {
+        noteOn(MuxMidiConfig::Clock);
+        _sounding[MuxMidiConfig::Clock].offCountdown = offTicks;
+    }
+    // freeze edges, or freeze still sounding from before sending was enabled
+    if (freezeChanged || frozen != (_sounding[MuxMidiConfig::Freeze].ports != 0)) {
+        if (frozen) {
+            noteOn(MuxMidiConfig::Freeze);
+            _sounding[MuxMidiConfig::Freeze].offCountdown = 0;
+        } else {
+            noteOff(MuxMidiConfig::Freeze);
+        }
+    }
+}
+
+void MuxEngine::noteOn(MuxMidiConfig::Control control) {
+    // a note still sounding (interval shortened below the note length) is released first
+    noteOff(control);
+
+    const auto &midi = _model.project().muxSection().midi();
+    auto &sounding = _sounding[control];
+    switch (midi.outPort()) {
+    case MuxMidiConfig::Port::Midi: sounding.ports = PortMidi; break;
+    case MuxMidiConfig::Port::Usb:  sounding.ports = PortUsb; break;
+    default:                        sounding.ports = PortMidi | PortUsb; break;
+    }
+    sounding.channel = midi.outChannel();
+    sounding.note = midi.outNote(control);
+    send(sounding.ports, MidiMessage::makeNoteOn(sounding.channel, sounding.note, 127));
+}
+
+void MuxEngine::noteOff(MuxMidiConfig::Control control) {
+    auto &sounding = _sounding[control];
+    if (sounding.ports) {
+        send(sounding.ports, MidiMessage::makeNoteOff(sounding.channel, sounding.note));
+        sounding.ports = 0;
+        sounding.offCountdown = 0;
+    }
+}
+
+void MuxEngine::allNotesOff() {
+    for (int i = 0; i < MuxMidiConfig::ControlCount; ++i) {
+        noteOff(MuxMidiConfig::Control(i));
+    }
+}
+
+void MuxEngine::send(uint8_t ports, const MidiMessage &message) {
+    if (ports & PortMidi) {
+        _engine.sendMidi(MidiPort::Midi, 0, message);
+    }
+    if (ports & PortUsb) {
+        _engine.sendMidi(MidiPort::UsbMidi, 0, message);
+    }
+}
+
+//----------------------------------------
+// MuxSlave
+//----------------------------------------
+
+bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
+    if (!remote() || !(message.isNoteOn() || message.isNoteOff())) {
+        return false;
+    }
+
+    const auto &midi = _model.project().muxSection().midi();
+    if (port == MidiPort::CvGate || !MuxMidiConfig::portMatches(midi.inPort(), port == MidiPort::UsbMidi)) {
+        return false;
+    }
+    if (message.channel() != midi.inChannel()) {
+        return false;
+    }
+    auto control = midi.inControl(message.note());
+    if (control == MuxMidiConfig::ControlCount) {
+        return false;
+    }
+
+    bool running = _engine.state().running();
+
+    if (message.isNoteOn()) {
+        switch (control) {
+        case MuxMidiConfig::Clock:
+            // time between clock notes sets the timeout, so slow clock speeds never time out
+            if (_remoteHaveClock) {
+                _remoteGap = std::min(_remoteSilence, float(MaxRemoteGap));
+            }
+            _remoteHaveClock = true;
+            _remoteSilence = 0.f;
+            _remoteTimedOut = false;
+            // pulses only count while the local transport runs (started by MIDI start)
+            if (running && _remotePendingPulses < MaxPendingPulses) {
+                ++_remotePendingPulses;
+            }
+            break;
+        case MuxMidiConfig::Reset:
+            if (running) {
+                _remoteResetPending = true;
+            }
+            break;
+        case MuxMidiConfig::Freeze:
+            _remoteFrozen = true;
+            break;
+        default:
+            break;
+        }
+    } else if (control == MuxMidiConfig::Freeze) {
+        _remoteFrozen = false;
+    }
+
+    // note on and note off of a control note are always consumed, so they never reach tracks, routing or recording
+    return true;
+}
+
+bool MuxEngine::tickRemote(uint32_t tick) {
+    // reset before the pulse of the same tick: restarted tracks play their first step on this pulse
+    bool reset = _remoteResetPending;
+    _remoteResetPending = false;
+
+    // one received pulse per engine tick
+    _remotePulse = _remotePendingPulses > 0;
+    if (_remotePulse) {
+        --_remotePendingPulses;
+        if (_remoteLastPulseValid && tick > _remoteLastPulseTick) {
+            _remotePeriod = tick - _remoteLastPulseTick;
+        }
+        _remoteLastPulseTick = tick;
+        _remoteLastPulseValid = true;
+    }
+
+    return reset;
+}
+
+void MuxEngine::update(float dt) {
+    if (!remote()) {
+        if (!_remoteTimedOut || _remoteFrozen) {
+            // left MuxSlave mode: drop the remote state
+            releaseRemote();
+            resetRemote();
+        }
+        return;
+    }
+
+    // keeps counting after a timeout, so the gap to the next clock note is still measured
+    _remoteSilence = std::min(_remoteSilence + dt, 2.f * MaxRemoteGap);
+    if (!_remoteTimedOut && _remoteSilence >= remoteTimeout()) {
+        // clock notes stopped arriving (e.g. cable unplugged): nothing may hang. The received
+        // freeze state is kept and applies again when clock notes come back, because the master
+        // sends freeze only when it changes.
+        releaseRemote(true);
+    }
+}
+
+float MuxEngine::remoteTimeout() const {
+    float gap = _remoteGap;
+    if (gap <= 0.f) {
+        // gap not measured yet (fewer than two clock notes): allow the slowest clock speed at the local tempo
+        float tempo = std::max(1.f, _engine.tempo());
+        gap = MuxClockSequence::MaxValue * MuxClockSequence::TicksPerUnit * 60.f / (tempo * CONFIG_PPQN);
+    }
+    return std::max(float(RemoteTimeout), 2.f * gap);
+}
+
+void MuxEngine::resetRemote() {
+    _remotePendingPulses = 0;
+    _remoteResetPending = false;
+    _remotePulse = false;
+    _remoteFrozen = false;
+    _remoteLastPulseValid = false;
+    _remotePeriod = DefaultRemotePeriod;
+    _remoteSilence = 0.f;
+    _remoteTimedOut = true;
+    _remoteHaveClock = false;
+    _remoteGap = 0.f;
+}
+
+void MuxEngine::releaseRemote(bool keepFreeze) {
+    if (!keepFreeze) {
+        _remoteFrozen = false;
+    }
+    _remotePendingPulses = 0;
+    _remotePulse = false;
+    _remoteTimedOut = true;
+    _engine.releaseMuxGates();
+}

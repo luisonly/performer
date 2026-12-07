@@ -69,6 +69,8 @@ public:
 
     virtual void reset() = 0;
     virtual void restart() = 0;
+    // turn the gate output off now and drop pending gate events (MuxSlave stop / timeout)
+    virtual void releaseGates() {}
     virtual TickResult tick(uint32_t tick) = 0;
     virtual void update(float dt) = 0;
 
@@ -92,7 +94,16 @@ public:
 
     bool isSelected() const { return _model.project().selectedTrackIndex() == _track.trackIndex(); }
 
-    int swing() const { return _model.project().swing(); }
+    // swing is not applied to tracks clocked by the mux section (not in scope for v1)
+    int swing() const { return usesMuxClock() ? 50 : _model.project().swing(); }
+
+    // true if this track is clocked by the mux section, either directly or through the track it links to
+    bool usesMuxClock() const {
+        if (_linkedTrackEngine && _linkedTrackEngine->linkData()) {
+            return _linkedTrackEngine->usesMuxClock();
+        }
+        return _track.followsMux();
+    }
 
     int pattern() const { return _trackState.pattern(); }
     bool mute() const { return _trackState.mute(); }
@@ -100,6 +111,35 @@ public:
     int fillAmount() const { return _trackState.fillAmount(); }
 
 protected:
+    // mux clock (see doc/mux section spec.md, 5.2 - 5.4)
+
+    enum class MuxStep {
+        None,       // no step this tick
+        Advance,    // advance to the next step and trigger it
+        Hold,       // freeze is on: keep the position and retrigger the held step's gate
+    };
+
+    // call once per engine tick when usesMuxClock() and the track is not linked.
+    // the interval is recomputed every tick from the current clock value, so rate changes apply immediately.
+    MuxStep muxTick();
+
+    // restart the mux clock, the next muxTick() triggers a step
+    void resetMuxClock() {
+        _muxCounter = 0;
+        _muxPulseCount = 0;
+        _muxStarted = false;
+    }
+
+    // true while the mux section's freeze sequence is on
+    bool muxFrozen() const;
+
+    // ticks since the last mux step and current interval (in engine ticks)
+    uint32_t _muxCounter = 0;
+    uint32_t _muxInterval = 1;
+    bool _muxStarted = false;
+    // MuxSlave: received pulses since the last step
+    uint8_t _muxPulseCount = 0;
+
     Engine &_engine;
     Model &_model;
     Track &_track;

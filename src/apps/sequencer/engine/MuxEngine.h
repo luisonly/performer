@@ -1,0 +1,140 @@
+#pragma once
+
+#include "SequenceState.h"
+
+#include "model/Model.h"
+
+#include "MidiPort.h"
+
+#include "core/midi/MidiMessage.h"
+
+#include "core/utils/Random.h"
+
+#include <cstdint>
+
+class Engine;
+
+// Plays the mux section's two sequences (clock speed and freeze).
+// It is ticked by the engine once per engine tick, before the track engines,
+// so tracks always see the clock value and freeze state of the current tick.
+//
+// Mux reset measure (doc/MUX_MIDI_SYNC_SPEC.md, 2): both sequences count ticks from the last mux reset,
+// tick() reports a mux reset so the engine restarts the mux following tracks on the same tick.
+//
+// Mux MIDI out (doc/MUX_MIDI_SYNC_SPEC.md, 3): when enabled, broadcasts the mux section as control notes:
+// clock pulse every clockValue * 8 ticks (mux div 1), reset before the clock pulse of a mux reset,
+// freeze held while frozen. Clock and reset notes are released after half a pulse interval.
+//
+// MuxSlave clock mode (doc/MUX_MIDI_SYNC_SPEC.md, 4): the local clock speed and freeze sequences are bypassed,
+// the received control notes drive the mux following tracks: each clock note is one pulse (applied on the next
+// local engine tick), a reset note restarts the tracks, the freeze note holds freeze. The pulse interval used
+// for gate lengths is the time between the last two received pulses. On transport stop, or after 2 seconds
+// without a clock note, freeze is released and the gates of mux following tracks are turned off.
+class MuxEngine {
+public:
+    MuxEngine(Engine &engine, Model &model);
+
+    // transport start / reset: releases all sounding control notes
+    void reset();
+    // transport stop: releases all sounding control notes (held freeze included)
+    void stop();
+
+    // returns true if a mux reset (reset measure, or received reset note in MuxSlave) happens on this tick
+    bool tick(uint32_t tick);
+
+    // called every engine update with the elapsed time in seconds (MuxSlave timeout)
+    void update(float dt);
+
+    // MuxSlave: consumes the received control notes, returns true if consumed
+    bool receiveMidi(MidiPort port, const MidiMessage &message);
+
+    // true when following a remote mux section via MIDI (MuxSlave clock mode)
+    bool remote() const { return _model.project().clockSetup().mode() == ClockSetup::Mode::MuxSlave; }
+
+    // MuxSlave: true if a received clock pulse is applied on the current tick
+    bool remotePulse() const { return _remotePulse; }
+
+    // seconds without a received clock note after which a mux slave releases freeze and gates:
+    // at least RemoteTimeout, or twice the measured time between clock notes if that is longer
+    static constexpr float RemoteTimeout = 2.f;
+    float remoteTimeout() const;
+
+    // current clock speed value in mux units (1/96 note)
+    int clockValue() const;
+    // true while the freeze sequence's current step is on (MuxSlave: while the freeze note is held)
+    bool frozen() const;
+
+    // track step interval in engine ticks for the given mux div
+    // (MuxSlave: measured time between the last two received pulses)
+    uint32_t interval(int muxDiv) const {
+        if (remote()) {
+            return _remotePeriod * muxDiv;
+        }
+        return uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit * muxDiv;
+    }
+
+    // currently playing steps (-1 when not playing)
+    int clockStep() const { return _clockState.step(); }
+    int freezeStep() const { return _freezeState.step(); }
+
+    // pattern the mux section plays
+    int pattern() const { return _model.project().muxPatternIndex(); }
+
+private:
+    const MuxClockSequence &clockSequence() const { return _model.project().muxSection().clockSequence(pattern()); }
+    const MuxFreezeSequence &freezeSequence() const { return _model.project().muxSection().freezeSequence(pattern()); }
+
+    template<typename Sequence>
+    void tickSequence(SequenceState &state, const Sequence &sequence, uint32_t tick);
+
+    // mux midi out
+    bool sendEnabled() const;
+    void tickMidi(bool muxReset);
+    void noteOn(MuxMidiConfig::Control control);
+    void noteOff(MuxMidiConfig::Control control);
+    void allNotesOff();
+    void send(uint8_t ports, const MidiMessage &message);
+
+    // MuxSlave
+    bool tickRemote(uint32_t tick);
+    void resetRemote();
+    void releaseRemote(bool keepFreeze = false);
+
+    Engine &_engine;
+    Model &_model;
+
+    SequenceState _clockState;
+    SequenceState _freezeState;
+    Random _rng;
+
+    // pulse clock for midi out (mux div 1), restarts on transport start and mux reset
+    uint32_t _pulseCounter = 0;
+    bool _pulseStarted = false;
+    bool _lastFrozen = false;
+
+    // sounding control notes: where they were sent, so the note off matches even if settings change
+    enum PortMask : uint8_t { PortMidi = 1, PortUsb = 2 };
+    struct SoundingNote {
+        uint8_t ports = 0;  // 0 = not sounding
+        uint8_t channel = 0;
+        uint8_t note = 0;
+        uint32_t offCountdown = 0; // ticks until note off (clock / reset), 0 = held (freeze)
+    };
+    SoundingNote _sounding[MuxMidiConfig::ControlCount];
+
+    // MuxSlave state
+    static constexpr uint8_t MaxPendingPulses = 8;
+    static constexpr uint32_t DefaultRemotePeriod = 48; // 1/16 until two pulses were received
+    uint8_t _remotePendingPulses = 0;
+    bool _remoteResetPending = false;
+    bool _remotePulse = false;
+    bool _remoteFrozen = false;
+    bool _remoteLastPulseValid = false;
+    bool _remoteTimedOut = true;
+    uint32_t _remoteLastPulseTick = 0;
+    uint32_t _remotePeriod = DefaultRemotePeriod;
+    float _remoteSilence = 0.f;
+    static constexpr float MaxRemoteGap = 60.f;
+    bool _remoteHaveClock = false; // a clock note was received since the last reset
+    float _remoteGap = 0.f;        // seconds between the last two clock notes
+};

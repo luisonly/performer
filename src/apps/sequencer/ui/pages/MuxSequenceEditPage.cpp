@@ -1,0 +1,323 @@
+#include "MuxSequenceEditPage.h"
+
+#include "Pages.h"
+
+#include "ui/LedPainter.h"
+#include "ui/painters/SequencePainter.h"
+#include "ui/painters/WindowPainter.h"
+
+#include "core/utils/StringBuilder.h"
+
+#include <cmath>
+
+enum class ContextAction {
+    Init,
+    Last
+};
+
+static const ContextMenuModel::Item contextMenuItems[] = {
+    { "INIT" },
+};
+
+// quick edit: page + steps 9-16 (S14: the mux section's own reset measure, clock speed page only)
+static const MuxSequenceListModel::Item quickEditItems[8] = {
+    MuxSequenceListModel::Item::FirstStep,
+    MuxSequenceListModel::Item::LastStep,
+    MuxSequenceListModel::Item::RunMode,
+    MuxSequenceListModel::Item::Divisor,
+    MuxSequenceListModel::Item::ResetMeasure,
+    MuxSequenceListModel::Item::MuxResetMeasure,
+    MuxSequenceListModel::Item::Last,
+    MuxSequenceListModel::Item::Last
+};
+
+static MuxSequenceListModel::Item quickEditItem(MuxSequenceEditPage::Kind kind, int index) {
+    auto item = quickEditItems[index];
+    if (item == MuxSequenceListModel::Item::MuxResetMeasure && kind != MuxSequenceEditPage::Kind::Clock) {
+        return MuxSequenceListModel::Item::Last;
+    }
+    return item;
+}
+
+// layout
+static const int LoopY = 16;
+static const int IndexY = 18;
+static const int ValueY = 28;
+static const int BarY = 32;
+static const int BarHeight = 14;
+static const int PlayingY = 49;
+
+MuxSequenceEditPage::MuxSequenceEditPage(PageManager &manager, PageContext &context, Kind kind) :
+    BasePage(manager, context),
+    _kind(kind)
+{
+    _stepSelection.setStepCompare([this] (int a, int b) {
+        return clockSequence().step(a) == clockSequence().step(b);
+    });
+}
+
+MuxSequence &MuxSequenceEditPage::sequence() {
+    if (_kind == Kind::Clock) {
+        return clockSequence();
+    }
+    return freezeSequence();
+}
+
+const MuxSequence &MuxSequenceEditPage::sequence() const {
+    if (_kind == Kind::Clock) {
+        return clockSequence();
+    }
+    return freezeSequence();
+}
+
+int MuxSequenceEditPage::playingStep() const {
+    const auto &muxEngine = _engine.muxEngine();
+    if (!_engine.state().running() || muxEngine.pattern() != editPattern()) {
+        return -1;
+    }
+    return _kind == Kind::Clock ? muxEngine.clockStep() : muxEngine.freezeStep();
+}
+
+void MuxSequenceEditPage::enter() {
+    _stepSelection.clear();
+}
+
+void MuxSequenceEditPage::exit() {
+}
+
+void MuxSequenceEditPage::draw(Canvas &canvas) {
+    WindowPainter::clear(canvas);
+    WindowPainter::drawHeader(canvas, _model, _engine, _kind == Kind::Clock ? "MUX CLOCK" : "MUX FREEZE");
+
+    // short status next to the mode name: value of the selected step, or a hint when the edited
+    // pattern is not the one the mux section plays (it follows track 1's pattern)
+    FixedStringBuilder<16> str;
+    if (_kind == Kind::Clock && _stepSelection.any()) {
+        MuxClockSequence::printValue(str, clockSequence().step(_stepSelection.first()));
+        if (_stepSelection.count() > 1) {
+            str("*");
+        }
+    } else if (_engine.muxEngine().pattern() != editPattern()) {
+        str("EDIT P%d", editPattern() + 1);
+    }
+    WindowPainter::drawActiveFunction(canvas, str);
+    WindowPainter::drawFooter(canvas);
+
+    const auto &seq = sequence();
+    const int stepWidth = Width / StepCount;
+    const int stepOffset = this->stepOffset();
+    const int playing = playingStep();
+
+    // loop points
+    canvas.setBlendMode(BlendMode::Set);
+    canvas.setColor(Color::Bright);
+    if (seq.firstStep() >= stepOffset && seq.firstStep() < stepOffset + StepCount) {
+        SequencePainter::drawLoopStart(canvas, (seq.firstStep() - stepOffset) * stepWidth + 1, LoopY, stepWidth - 2);
+    }
+    if (seq.lastStep() >= stepOffset && seq.lastStep() < stepOffset + StepCount) {
+        SequencePainter::drawLoopEnd(canvas, (seq.lastStep() - stepOffset) * stepWidth + 1, LoopY, stepWidth - 2);
+    }
+
+    for (int i = 0; i < StepCount; ++i) {
+        int stepIndex = stepOffset + i;
+        int x = i * stepWidth;
+
+        // loop
+        if (stepIndex > seq.firstStep() && stepIndex <= seq.lastStep()) {
+            canvas.setColor(Color::Bright);
+            canvas.point(x, LoopY);
+        }
+
+        // step index
+        canvas.setColor(_stepSelection[stepIndex] ? Color::Bright : Color::Medium);
+        FixedStringBuilder<8> indexStr("%d", stepIndex + 1);
+        canvas.drawText(x + (stepWidth - canvas.textWidth(indexStr) + 1) / 2, IndexY, indexStr);
+
+        // playing step
+        if (stepIndex == playing) {
+            canvas.setColor(Color::Bright);
+            canvas.fillRect(x + 2, PlayingY, stepWidth - 4, 2);
+        }
+    }
+
+    if (_kind == Kind::Clock) {
+        drawClockSteps(canvas, playing);
+    } else {
+        drawFreezeSteps(canvas, playing);
+    }
+}
+
+void MuxSequenceEditPage::drawClockSteps(Canvas &canvas, int playing) {
+    const auto &seq = clockSequence();
+    const int stepWidth = Width / StepCount;
+    const float maxLog = std::log2(float(MuxClockSequence::MaxValue));
+
+    for (int i = 0; i < StepCount; ++i) {
+        int stepIndex = stepOffset() + i;
+        int value = seq.step(stepIndex);
+        int x = i * stepWidth;
+        bool inLoop = stepIndex >= seq.firstStep() && stepIndex <= seq.lastStep();
+
+        // value
+        canvas.setColor(inLoop ? Color::Bright : Color::Medium);
+        FixedStringBuilder<8> str("%d", value);
+        canvas.drawText(x + (stepWidth - canvas.textWidth(str) + 1) / 2, ValueY, str);
+
+        // bar, logarithmic so that 1/16 .. 1/1 are all visible
+        int h = std::max(1, int(std::round(BarHeight * std::log2(float(value)) / maxLog)));
+        canvas.setColor(stepIndex == playing ? Color::Bright : (inLoop ? Color::Medium : Color::Low));
+        canvas.fillRect(x + 4, BarY + BarHeight - h, stepWidth - 8, h);
+    }
+}
+
+void MuxSequenceEditPage::drawFreezeSteps(Canvas &canvas, int playing) {
+    const auto &seq = freezeSequence();
+    const int stepWidth = Width / StepCount;
+
+    for (int i = 0; i < StepCount; ++i) {
+        int stepIndex = stepOffset() + i;
+        int x = i * stepWidth;
+        bool inLoop = stepIndex >= seq.firstStep() && stepIndex <= seq.lastStep();
+
+        if (seq.step(stepIndex)) {
+            canvas.setColor(stepIndex == playing ? Color::Bright : (inLoop ? Color::Bright : Color::Medium));
+            canvas.fillRect(x + 3, BarY - 6, stepWidth - 6, BarHeight + 6);
+        } else {
+            canvas.setColor(inLoop ? Color::Medium : Color::Low);
+            canvas.drawRect(x + 3, BarY - 6, stepWidth - 6, BarHeight + 6);
+        }
+    }
+}
+
+void MuxSequenceEditPage::updateLeds(Leds &leds) {
+    const int playing = playingStep();
+    const auto &seq = sequence();
+
+    for (int i = 0; i < StepCount; ++i) {
+        int stepIndex = stepOffset() + i;
+        bool red = stepIndex == playing || _stepSelection[stepIndex];
+        bool green;
+        if (_kind == Kind::Clock) {
+            green = stepIndex != playing && (_stepSelection[stepIndex] || (stepIndex >= seq.firstStep() && stepIndex <= seq.lastStep()));
+        } else {
+            green = stepIndex != playing && freezeSequence().step(stepIndex);
+        }
+        leds.set(MatrixMap::fromStep(i), red, green);
+    }
+
+    LedPainter::drawSelectedSequenceSection(leds, _section);
+
+    // show quick edit keys
+    if (globalKeyState()[Key::Page] && !globalKeyState()[Key::Shift]) {
+        for (int i = 0; i < 8; ++i) {
+            int index = MatrixMap::fromStep(i + 8);
+            leds.unmask(index);
+            leds.set(index, false, quickEditItem(_kind, i) != MuxSequenceListModel::Item::Last);
+            leds.mask(index);
+        }
+    }
+}
+
+void MuxSequenceEditPage::keyDown(KeyEvent &event) {
+    if (_kind == Kind::Clock) {
+        _stepSelection.keyDown(event, stepOffset());
+    }
+}
+
+void MuxSequenceEditPage::keyUp(KeyEvent &event) {
+    if (_kind == Kind::Clock) {
+        _stepSelection.keyUp(event, stepOffset());
+    }
+}
+
+void MuxSequenceEditPage::keyPress(KeyPressEvent &event) {
+    const auto &key = event.key();
+
+    if (key.isContextMenu()) {
+        contextShow();
+        event.consume();
+        return;
+    }
+
+    if (key.pageModifier() && event.count() == 2) {
+        contextShow(true);
+        event.consume();
+        return;
+    }
+
+    if (key.isQuickEdit()) {
+        quickEdit(key.quickEdit());
+        event.consume();
+        return;
+    }
+
+    if (key.pageModifier()) {
+        return;
+    }
+
+    if (_kind == Kind::Clock) {
+        _stepSelection.keyPress(event, stepOffset());
+    } else if (key.isStep() && !key.shiftModifier()) {
+        freezeSequence().toggleStep(stepOffset() + key.step());
+        event.consume();
+    }
+
+    if (key.isLeft()) {
+        _section = std::max(0, _section - 1);
+        event.consume();
+    }
+    if (key.isRight()) {
+        _section = std::min(SectionCount - 1, _section + 1);
+        event.consume();
+    }
+}
+
+void MuxSequenceEditPage::encoder(EncoderEvent &event) {
+    if (_kind != Kind::Clock || !_stepSelection.any()) {
+        return;
+    }
+
+    bool shift = globalKeyState()[Key::Shift];
+    auto &seq = clockSequence();
+    for (size_t stepIndex = 0; stepIndex < CONFIG_STEP_COUNT; ++stepIndex) {
+        if (_stepSelection[stepIndex]) {
+            // shift jumps between values with a musical name
+            seq.editStep(stepIndex, event.value(), shift);
+        }
+    }
+
+    event.consume();
+}
+
+void MuxSequenceEditPage::contextShow(bool doubleClick) {
+    showContextMenu(ContextMenu(
+        contextMenuItems,
+        int(ContextAction::Last),
+        [&] (int index) { contextAction(index); },
+        [&] (int index) { return true; },
+        doubleClick
+    ));
+}
+
+void MuxSequenceEditPage::contextAction(int index) {
+    switch (ContextAction(index)) {
+    case ContextAction::Init:
+        if (_kind == Kind::Clock) {
+            clockSequence().clearSteps();
+        } else {
+            freezeSequence().clearSteps();
+        }
+        showMessage("STEPS INITIALIZED");
+        break;
+    case ContextAction::Last:
+        break;
+    }
+}
+
+void MuxSequenceEditPage::quickEdit(int index) {
+    _listModel.setSequence(&sequence(), &_project.muxSection());
+    auto item = quickEditItem(_kind, index);
+    if (item != MuxSequenceListModel::Item::Last) {
+        _manager.pages().quickEdit.show(_listModel, int(item));
+    }
+}

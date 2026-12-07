@@ -186,6 +186,15 @@ void TopPage::setMode(Mode mode) {
     case Mode::UserScale:
         setMainPage(pages.userScale);
         break;
+    case Mode::MuxClock:
+        setMainPage(pages.muxClock);
+        break;
+    case Mode::MuxFreeze:
+        setMainPage(pages.muxFreeze);
+        break;
+    case Mode::MuxMidi:
+        setMainPage(pages.muxMidi);
+        break;
     case Mode::Monitor:
         setMainPage(pages.monitor);
         break;

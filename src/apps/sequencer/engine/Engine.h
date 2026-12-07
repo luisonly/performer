@@ -15,6 +15,7 @@
 #include "StochasticEngine.h"
 #include "LogicTrackEngine.h"
 #include "ArpTrackEngine.h"
+#include "MuxEngine.h"
 #include "MidiPort.h"
 #include "MidiLearn.h"
 #include "CvGateToMidiConverter.h"
@@ -147,6 +148,9 @@ public:
     const MidiOutputEngine &midiOutputEngine() const { return _midiOutputEngine; }
           MidiOutputEngine &midiOutputEngine()       { return _midiOutputEngine; }
 
+    const MuxEngine &muxEngine() const { return _muxEngine; }
+          MuxEngine &muxEngine()       { return _muxEngine; }
+
     const MidiLearn &midiLearn() const { return _midiLearn; }
           MidiLearn &midiLearn()       { return _midiLearn; }
 
@@ -154,6 +158,9 @@ public:
     bool trackPatternsConsistent() const;
 
     bool sendMidi(MidiPort port, uint8_t cable, const MidiMessage &message);
+
+    // turns off the gates of all mux following tracks (MuxSlave stop / timeout)
+    void releaseMuxGates();
     void setMidiReceiveHandler(MidiReceiveHandler handler) { _midiReceiveHandler = handler; }
     void setUsbMidiConnectHandler(UsbMidiConnectHandler handler) { _usbMidiConnectHandler = handler; }
     void setUsbMidiDisconnectHandler(UsbMidiDisconnectHandler handler) { _usbMidiDisconnectHandler = handler; }
@@ -212,6 +219,7 @@ private:
     TrackUpdateReducerArray _trackUpdateReducers;
 
     MidiOutputEngine _midiOutputEngine;
+    MuxEngine _muxEngine;
 
     RoutingEngine _routingEngine;
     MidiLearn _midiLearn;

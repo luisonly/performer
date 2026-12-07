@@ -114,6 +114,14 @@ enum ProjectVersion {
     // add pattern follow
     Version39 = 39,
 
+    // added MuxSection (clock speed and freeze sequences)
+    // added Track::clockSource and Track::muxDiv
+    Version40 = 40,
+
+    // added MuxSection::resetMeasure and MuxSection::midi (mux midi sync)
+    // added ClockSetup::Mode::MuxSlave
+    Version41 = 41,
+
 
     // automatically derive latest version
     Last,

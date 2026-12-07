@@ -13,12 +13,14 @@ set(sources
     engine/MidiCvTrackEngine.cpp
     engine/MidiLearn.cpp
     engine/MidiOutputEngine.cpp
+    engine/MuxEngine.cpp
     engine/NoteTrackEngine.cpp
     engine/StochasticEngine.cpp
     engine/LogicTrackEngine.cpp
     engine/ArpTrackEngine.cpp
     engine/RoutingEngine.cpp
     engine/SequenceState.cpp
+    engine/TrackEngine.cpp
     # engine/generators
     engine/generators/EuclideanGenerator.cpp
     engine/generators/Generator.cpp
@@ -37,6 +39,7 @@ set(sources
     model/FileManager.cpp
     model/MidiCvTrack.cpp
     model/MidiOutput.cpp
+    model/MuxSection.cpp
     model/Model.cpp
     model/ModelUtils.cpp
     model/NoteSequence.cpp
@@ -91,6 +94,8 @@ set(sources
     ui/pages/ListPage.cpp
     ui/pages/MidiOutputPage.cpp
     ui/pages/MonitorPage.cpp
+    ui/pages/MuxSequenceEditPage.cpp
+    ui/pages/MuxMidiPage.cpp
     ui/pages/NoteSequenceEditPage.cpp
     ui/pages/NoteSequencePage.cpp
     ui/pages/StochasticSequencePage.cpp

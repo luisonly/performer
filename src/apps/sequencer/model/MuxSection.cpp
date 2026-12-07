@@ -1,0 +1,216 @@
+#include "MuxSection.h"
+#include "ProjectVersion.h"
+
+//----------------------------------------
+// MuxSequence
+//----------------------------------------
+
+void MuxSequence::clearSettings() {
+    // set last step first, setFirstStep() clamps to it
+    _firstStep = 0;
+    _lastStep = 15;
+    setDivisor(12);
+    setResetMeasure(0);
+    setRunMode(Types::RunMode::Forward);
+}
+
+void MuxSequence::writeSettings(VersionedSerializedWriter &writer) const {
+    writer.write(_divisor);
+    writer.write(_resetMeasure);
+    writer.write(_runMode);
+    writer.write(_firstStep);
+    writer.write(_lastStep);
+}
+
+void MuxSequence::readSettings(VersionedSerializedReader &reader) {
+    reader.read(_divisor);
+    reader.read(_resetMeasure);
+    reader.read(_runMode);
+    reader.read(_firstStep);
+    reader.read(_lastStep);
+
+    // sanitize
+    setDivisor(_divisor);
+    setResetMeasure(_resetMeasure);
+    setRunMode(_runMode);
+    _firstStep = clamp(int(_firstStep), 0, CONFIG_STEP_COUNT - 1);
+    _lastStep = clamp(int(_lastStep), int(_firstStep), CONFIG_STEP_COUNT - 1);
+}
+
+//----------------------------------------
+// MuxClockSequence
+//----------------------------------------
+
+const char *MuxClockSequence::valueName(int value) {
+    switch (value) {
+    case 3:  return "1/32";
+    case 4:  return "1/16T";
+    case 6:  return "1/16";
+    case 8:  return "1/8T";
+    case 9:  return "1/16.";
+    case 12: return "1/8";
+    case 16: return "1/4T";
+    case 18: return "1/8.";
+    case 24: return "1/4";
+    case 32: return "1/2T";
+    case 36: return "1/4.";
+    case 48: return "1/2";
+    case 72: return "1/2.";
+    case 96: return "1/1";
+    default: return nullptr;
+    }
+}
+
+void MuxClockSequence::printValue(StringBuilder &str, int value) {
+    const char *name = valueName(value);
+    if (name) {
+        str("%d %s", value, name);
+    } else {
+        str("%d", value);
+    }
+}
+
+void MuxClockSequence::editStep(int index, int value, bool shift) {
+    if (shift) {
+        // jump between values that have a musical name
+        int current = step(index);
+        int dir = value > 0 ? 1 : -1;
+        for (int v = current + dir; v >= MinValue && v <= MaxValue; v += dir) {
+            if (valueName(v)) {
+                setStep(index, v);
+                return;
+            }
+        }
+    } else {
+        setStep(index, step(index) + value);
+    }
+}
+
+void MuxClockSequence::clear() {
+    clearSettings();
+    clearSteps();
+}
+
+void MuxClockSequence::clearSteps() {
+    _steps.fill(DefaultValue);
+}
+
+void MuxClockSequence::write(VersionedSerializedWriter &writer) const {
+    writeSettings(writer);
+    writeArray(writer, _steps);
+}
+
+void MuxClockSequence::read(VersionedSerializedReader &reader) {
+    readSettings(reader);
+    readArray(reader, _steps);
+    for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+        setStep(i, _steps[i]);
+    }
+}
+
+//----------------------------------------
+// MuxFreezeSequence
+//----------------------------------------
+
+void MuxFreezeSequence::clear() {
+    clearSettings();
+    clearSteps();
+}
+
+void MuxFreezeSequence::write(VersionedSerializedWriter &writer) const {
+    writeSettings(writer);
+    writer.write(_steps);
+}
+
+void MuxFreezeSequence::read(VersionedSerializedReader &reader) {
+    readSettings(reader);
+    reader.read(_steps);
+}
+
+//----------------------------------------
+// MuxMidiConfig
+//----------------------------------------
+
+constexpr int MuxMidiConfig::DefaultNotes[MuxMidiConfig::ControlCount];
+
+void MuxMidiConfig::clear() {
+    _sendEnabled = false;
+    _outPort = Port::Midi;
+    _outChannel = DefaultChannel;
+    _inPort = Port::Midi;
+    _inChannel = DefaultChannel;
+    for (int i = 0; i < ControlCount; ++i) {
+        _outNotes[i] = DefaultNotes[i];
+        _inNotes[i] = DefaultNotes[i];
+    }
+}
+
+void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
+    writer.write(_sendEnabled);
+    writer.write(_outPort);
+    writer.write(_outChannel);
+    writer.write(_outNotes);
+    writer.write(_inPort);
+    writer.write(_inChannel);
+    writer.write(_inNotes);
+}
+
+void MuxMidiConfig::read(VersionedSerializedReader &reader) {
+    reader.read(_sendEnabled);
+    reader.read(_outPort);
+    reader.read(_outChannel);
+    reader.read(_outNotes);
+    reader.read(_inPort);
+    reader.read(_inChannel);
+    reader.read(_inNotes);
+
+    // sanitize
+    setOutPort(_outPort);
+    setOutChannel(_outChannel);
+    setInPort(_inPort);
+    setInChannel(_inChannel);
+    for (int i = 0; i < ControlCount; ++i) {
+        setOutNote(Control(i), _outNotes[i]);
+        setInNote(Control(i), _inNotes[i]);
+    }
+}
+
+//----------------------------------------
+// MuxSection
+//----------------------------------------
+
+void MuxSection::clear() {
+    _resetMeasure = 0;
+    _midi.clear();
+    for (int i = 0; i < SequenceCount; ++i) {
+        clearPattern(i);
+    }
+}
+
+void MuxSection::clearPattern(int patternIndex) {
+    _clockSequences[patternIndex].clear();
+    _freezeSequences[patternIndex].clear();
+}
+
+void MuxSection::copyPattern(int src, int dst) {
+    _clockSequences[dst] = _clockSequences[src];
+    _freezeSequences[dst] = _freezeSequences[src];
+}
+
+void MuxSection::write(VersionedSerializedWriter &writer) const {
+    writeArray(writer, _clockSequences);
+    writeArray(writer, _freezeSequences);
+    writer.write(_resetMeasure);
+    _midi.write(writer);
+}
+
+void MuxSection::read(VersionedSerializedReader &reader) {
+    readArray(reader, _clockSequences);
+    readArray(reader, _freezeSequences);
+    // added in Version41, older projects keep the cleared defaults (mux midi out off)
+    if (reader.dataVersion() >= ProjectVersion::Version41) {
+        reader.read(_resetMeasure);
+        setResetMeasure(_resetMeasure);
+        _midi.read(reader);
+    }
+}

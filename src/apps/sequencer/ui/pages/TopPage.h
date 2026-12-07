@@ -27,6 +27,9 @@ public:
 
         // aux modes
         UserScale       = PageKeyMap::UserScale,
+        MuxClock        = PageKeyMap::MuxClock,
+        MuxFreeze       = PageKeyMap::MuxFreeze,
+        MuxMidi         = PageKeyMap::MuxMidi,
         Monitor         = PageKeyMap::Monitor,
         System          = PageKeyMap::System,
 

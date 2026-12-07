@@ -58,6 +58,24 @@ public:
         return nullptr;
     }
 
+    enum class ClockSource : uint8_t {
+        Mux,
+        Track,
+        Last
+    };
+
+    static const char *clockSourceName(ClockSource clockSource) {
+        switch (clockSource) {
+        case ClockSource::Mux:   return "Mux";
+        case ClockSource::Track: return "Track";
+        case ClockSource::Last:  break;
+        }
+        return nullptr;
+    }
+
+    static constexpr int MuxDivMin = 1;
+    static constexpr int MuxDivMax = 16;
+
     static uint8_t trackModeSerialize(TrackMode trackMode) {
         switch (trackMode) {
         case TrackMode::Note:   return 0;
@@ -107,6 +125,41 @@ public:
         }
     }
 
+    // clockSource (Mux = follow the mux section, Track = use the track's own divisor)
+
+    ClockSource clockSource() const { return _clockSource; }
+    void setClockSource(ClockSource clockSource) {
+        _clockSource = ModelUtils::clampedEnum(clockSource);
+    }
+
+    void editClockSource(int value, bool shift) {
+        setClockSource(ModelUtils::adjustedEnum(clockSource(), value));
+    }
+
+    void printClockSource(StringBuilder &str) const {
+        str(clockSourceName(clockSource()));
+    }
+
+    // follows the mux section (MIDI/CV tracks are not step based and never follow)
+    bool followsMux() const {
+        return _clockSource == ClockSource::Mux && _trackMode != TrackMode::MidiCv;
+    }
+
+    // muxDiv (multiplier applied to the mux clock value)
+
+    int muxDiv() const { return _muxDiv; }
+    void setMuxDiv(int muxDiv) {
+        _muxDiv = clamp(muxDiv, MuxDivMin, MuxDivMax);
+    }
+
+    void editMuxDiv(int value, bool shift) {
+        setMuxDiv(muxDiv() + value);
+    }
+
+    void printMuxDiv(StringBuilder &str) const {
+        str("%d", muxDiv());
+    }
+
     // noteTrack
 
     const NoteTrack &noteTrack() const { SANITIZE_TRACK_MODE(_trackMode, TrackMode::Note); return *_track.note; }
@@ -153,6 +206,8 @@ public:
     Track &operator=(const Track &other) {
         ASSERT(_trackMode == other._trackMode, "invalid track mode");
         _linkTrack = other._linkTrack;
+        _clockSource = other._clockSource;
+        _muxDiv = other._muxDiv;
         _container = other._container;
         setContainerTrackIndex(_trackIndex);
         return *this;
@@ -176,6 +231,8 @@ private:
     uint8_t _trackIndex = -1;
     TrackMode _trackMode;
     int8_t _linkTrack;
+    ClockSource _clockSource;
+    uint8_t _muxDiv;
 
     Container<NoteTrack, CurveTrack, MidiCvTrack, StochasticTrack, LogicTrack, ArpTrack> _container;
     union {

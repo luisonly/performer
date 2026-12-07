@@ -32,17 +32,20 @@ void Clock::setListener(Listener *listener) {
 
 void Clock::setMode(Mode mode) {
     if (mode != _mode) {
-        if (mode == Mode::Master && _state == State::SlaveRunning) {
+        if ((mode == Mode::Master || mode == Mode::MuxSlave) && _state == State::SlaveRunning) {
             slaveStop(_activeSlave);
         }
-        if (mode == Mode::Slave && _state == State::MasterRunning) {
-            masterStop();
+        if ((mode == Mode::Slave || mode == Mode::MuxSlave || _mode == Mode::MuxSlave) && _state == State::MasterRunning) {
+            doMasterStop();
         }
         _mode = mode;
     }
 }
 
 Clock::Mode Clock::activeMode() const {
+    if (_mode == Mode::MuxSlave) {
+        return Mode::MuxSlave;
+    }
     switch (_state) {
     case State::MasterRunning:
         return Mode::Master;
@@ -56,10 +59,14 @@ Clock::Mode Clock::activeMode() const {
 void Clock::masterStart() {
     os::InterruptLock lock;
 
-    if (_state == State::SlaveRunning || _mode == Mode::Slave) {
+    if (_state == State::SlaveRunning || _mode == Mode::Slave || _mode == Mode::MuxSlave) {
         return;
     }
 
+    doMasterStart();
+}
+
+void Clock::doMasterStart() {
     setState(State::MasterRunning);
     requestStart();
     resetTicks();
@@ -72,6 +79,14 @@ void Clock::masterStart() {
 void Clock::masterStop() {
     os::InterruptLock lock;
 
+    if (_mode == Mode::MuxSlave) {
+        return;
+    }
+
+    doMasterStop();
+}
+
+void Clock::doMasterStop() {
     if (_state != State::MasterRunning) {
         return;
     }
@@ -85,7 +100,15 @@ void Clock::masterStop() {
 void Clock::masterContinue() {
     os::InterruptLock lock;
 
-    if (_state != State::Idle || _mode == Mode::Slave) {
+    if (_mode == Mode::Slave || _mode == Mode::MuxSlave) {
+        return;
+    }
+
+    doMasterContinue();
+}
+
+void Clock::doMasterContinue() {
+    if (_state != State::Idle) {
         return;
     }
 
@@ -100,7 +123,7 @@ void Clock::masterContinue() {
 void Clock::masterReset() {
     os::InterruptLock lock;
 
-    if (_state == State::SlaveRunning || _mode == Mode::Slave) {
+    if (_state == State::SlaveRunning || _mode == Mode::Slave || _mode == Mode::MuxSlave) {
         return;
     }
 
@@ -126,7 +149,7 @@ void Clock::slaveConfigure(int slave, int divisor, bool enabled) {
 void Clock::slaveTick(int slave) {
     os::InterruptLock lock;
 
-    if (!slaveEnabled(slave)) {
+    if (!slaveEnabled(slave) || _mode == Mode::MuxSlave) {
         return;
     }
 
@@ -171,7 +194,7 @@ void Clock::slaveTick(int slave) {
 void Clock::slaveStart(int slave) {
     os::InterruptLock lock;
 
-    if (!slaveEnabled(slave)) {
+    if (!slaveEnabled(slave) || _mode == Mode::MuxSlave) {
         return;
     }
 
@@ -193,7 +216,7 @@ void Clock::slaveStart(int slave) {
 void Clock::slaveStop(int slave) {
     os::InterruptLock lock;
 
-    if (!slaveEnabled(slave)) {
+    if (!slaveEnabled(slave) || _mode == Mode::MuxSlave) {
         return;
     }
 
@@ -211,7 +234,7 @@ void Clock::slaveStop(int slave) {
 void Clock::slaveContinue(int slave) {
     os::InterruptLock lock;
 
-    if (!slaveEnabled(slave)) {
+    if (!slaveEnabled(slave) || _mode == Mode::MuxSlave) {
         return;
     }
 
@@ -230,7 +253,7 @@ void Clock::slaveContinue(int slave) {
 void Clock::slaveReset(int slave) {
     os::InterruptLock lock;
 
-    if (!slaveEnabled(slave)) {
+    if (!slaveEnabled(slave) || _mode == Mode::MuxSlave) {
         return;
     }
 
@@ -246,6 +269,28 @@ void Clock::slaveReset(int slave) {
 }
 
 void Clock::slaveHandleMidi(int slave, uint8_t msg) {
+    if (_mode == Mode::MuxSlave) {
+        // MIDI clock ignored, start/stop/continue drive the local (master) timer
+        os::InterruptLock lock;
+        if (!slaveEnabled(slave)) {
+            return;
+        }
+        switch (MidiMessage::realTimeMessage(msg)) {
+        case MidiMessage::Start:
+            doMasterStart();
+            break;
+        case MidiMessage::Stop:
+            doMasterStop();
+            break;
+        case MidiMessage::Continue:
+            doMasterContinue();
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+
     switch (MidiMessage::realTimeMessage(msg)) {
     case MidiMessage::Tick:
         slaveTick(slave);

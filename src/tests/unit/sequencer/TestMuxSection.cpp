@@ -1,0 +1,239 @@
+#include "UnitTest.h"
+
+#include "../core/io/MemoryReaderWriter.h"
+
+#include "core/io/VersionedSerializedWriter.h"
+#include "core/io/VersionedSerializedReader.h"
+
+#include "apps/sequencer/model/Project.h"
+#include "apps/sequencer/model/ProjectVersion.h"
+#include "apps/sequencer/ui/model/MuxMidiListModel.h"
+
+#include <memory>
+#include <vector>
+
+// created on first use: a Project built during static initialization would run before the
+// scale tables (other translation units) are initialized
+static Project &projectARef() { static std::unique_ptr<Project> p(new Project()); return *p; }
+static Project &projectBRef() { static std::unique_ptr<Project> p(new Project()); return *p; }
+
+UNIT_TEST("MuxSection") {
+
+    CASE("clock value names") {
+        expectEqual(std::string(MuxClockSequence::valueName(6)), std::string("1/16"));
+        expectEqual(std::string(MuxClockSequence::valueName(4)), std::string("1/16T"));
+        expectEqual(std::string(MuxClockSequence::valueName(96)), std::string("1/1"));
+        expectTrue(MuxClockSequence::valueName(5) == nullptr);
+        expectEqual(MuxClockSequence::TicksPerUnit, 8);
+    }
+
+    CASE("defaults") {
+        MuxSection mux;
+        mux.clear();
+        for (int p = 0; p < MuxSection::SequenceCount; ++p) {
+            for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+                expectEqual(mux.clockSequence(p).step(s), MuxClockSequence::DefaultValue);
+                expectFalse(mux.freezeSequence(p).step(s));
+            }
+        }
+        expectEqual(mux.clockSequence(0).firstStep(), 0);
+        expectEqual(mux.clockSequence(0).lastStep(), 15);
+
+        mux.clockSequence(0).setStep(0, 0);
+        expectEqual(mux.clockSequence(0).step(0), MuxClockSequence::MinValue);
+        mux.clockSequence(0).setStep(0, 200);
+        expectEqual(mux.clockSequence(0).step(0), MuxClockSequence::MaxValue);
+
+        mux.freezeSequence(0).setStep(63, true);
+        expectTrue(mux.freezeSequence(0).step(63));
+        mux.freezeSequence(0).toggleStep(63);
+        expectFalse(mux.freezeSequence(0).step(63));
+    }
+
+    CASE("new project tracks follow the mux") {
+        projectARef().clear();
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
+            expectTrue(projectARef().track(t).clockSource() == Track::ClockSource::Mux);
+            expectEqual(projectARef().track(t).muxDiv(), 1);
+        }
+    }
+
+    CASE("project round trip") {
+        projectARef().clear();
+        projectARef().track(2).setClockSource(Track::ClockSource::Track);
+        projectARef().track(3).setMuxDiv(5);
+        auto &clock = projectARef().muxSection().clockSequence(5);
+        clock.setStep(7, 24);
+        clock.setLastStep(31);
+        clock.setDivisor(24);
+        clock.setRunMode(Types::RunMode::Pendulum);
+        clock.setResetMeasure(4);
+        auto &freeze = projectARef().muxSection().freezeSequence(5);
+        freeze.setStep(3, true);
+        freeze.setStep(40, true);
+        freeze.setFirstStep(2);
+
+        std::vector<uint8_t> buffer(1024 * 1024);
+        MemoryWriter memoryWriter(buffer.data(), buffer.size());
+        VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+        projectARef().write(writer);
+
+        MemoryReader memoryReader(buffer.data(), buffer.size());
+        VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+        expectTrue(projectBRef().read(reader));
+
+        expectTrue(projectBRef().track(2).clockSource() == Track::ClockSource::Track);
+        expectTrue(projectBRef().track(0).clockSource() == Track::ClockSource::Mux);
+        expectEqual(projectBRef().track(3).muxDiv(), 5);
+
+        const auto &clockB = projectBRef().muxSection().clockSequence(5);
+        expectEqual(clockB.step(7), 24);
+        expectEqual(clockB.step(8), MuxClockSequence::DefaultValue);
+        expectEqual(clockB.lastStep(), 31);
+        expectEqual(clockB.divisor(), 24);
+        expectTrue(clockB.runMode() == Types::RunMode::Pendulum);
+        expectEqual(clockB.resetMeasure(), 4);
+
+        const auto &freezeB = projectBRef().muxSection().freezeSequence(5);
+        expectTrue(freezeB.step(3));
+        expectTrue(freezeB.step(40));
+        expectFalse(freezeB.step(4));
+        expectEqual(freezeB.firstStep(), 2);
+    }
+
+    CASE("mux midi defaults") {
+        MuxSection mux;
+        mux.clear();
+        const auto &midi = mux.midi();
+        expectFalse(midi.sendEnabled());
+        expectTrue(midi.outPort() == MuxMidiConfig::Port::Midi);
+        expectTrue(midi.inPort() == MuxMidiConfig::Port::Midi);
+        expectEqual(midi.outChannel(), 13);
+        expectEqual(midi.inChannel(), 13);
+        expectEqual(midi.outNote(MuxMidiConfig::Clock), 13);
+        expectEqual(midi.outNote(MuxMidiConfig::Reset), 14);
+        expectEqual(midi.outNote(MuxMidiConfig::Freeze), 15);
+        expectEqual(midi.inNote(MuxMidiConfig::Freeze), 15);
+        expectEqual(mux.resetMeasure(), 0);
+
+        FixedStringBuilder<16> str;
+        MuxMidiConfig::printNote(str, 13);
+        expectEqual((const char *)str, "C#0 (13)");
+    }
+
+    CASE("mux midi settings round trip, version 40 loads defaults") {
+        MuxSection a;
+        a.clear();
+        a.setResetMeasure(8);
+        a.midi().setSendEnabled(true);
+        a.midi().setOutPort(MuxMidiConfig::Port::Both);
+        a.midi().setOutChannel(2);
+        a.midi().setOutNote(MuxMidiConfig::Freeze, 60);
+        a.midi().setInPort(MuxMidiConfig::Port::Usb);
+        a.midi().setInChannel(4);
+        a.midi().setInNote(MuxMidiConfig::Clock, 36);
+
+        for (uint32_t version : { uint32_t(ProjectVersion::Latest), uint32_t(ProjectVersion::Version40) }) {
+            std::vector<uint8_t> buffer(64 * 1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+            a.write(writer);
+
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+            MuxSection b;
+            b.clear();
+            b.read(reader);
+
+            bool latest = version == uint32_t(ProjectVersion::Latest);
+            expectEqual(b.resetMeasure(), latest ? 8 : 0);
+            expectEqual(b.midi().sendEnabled(), latest);
+            expectTrue(b.midi().outPort() == (latest ? MuxMidiConfig::Port::Both : MuxMidiConfig::Port::Midi));
+            expectEqual(b.midi().outChannel(), latest ? 2 : 13);
+            expectEqual(b.midi().outNote(MuxMidiConfig::Freeze), latest ? 60 : 15);
+            expectTrue(b.midi().inPort() == (latest ? MuxMidiConfig::Port::Usb : MuxMidiConfig::Port::Midi));
+            expectEqual(b.midi().inChannel(), latest ? 4 : 13);
+            expectEqual(b.midi().inNote(MuxMidiConfig::Clock), latest ? 36 : 13);
+        }
+    }
+
+    CASE("mux midi conflicts: routes, MIDI/CV tracks, MIDI outputs") {
+        auto &project = projectARef();
+        project.clear();
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+
+        // MIDI/CV track, omni on MIDI, full key range -> listens to the control notes
+        project.setTrackMode(4, Track::TrackMode::MidiCv);
+        auto &source = project.track(4).midiCvTrack().source();
+        source.setPort(Types::MidiPort::Midi);
+        source.setChannel(-1);
+        auto report = MuxMidiListModel::conflicts(project);
+        expectEqual(report.count, 1);
+        expectEqual((const char *)report.first, "Track 5");
+
+        // same track on channel 1 only, or above the control notes -> no conflict
+        source.setChannel(0);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        source.setChannel(13);
+        project.track(4).midiCvTrack().setLowNote(36);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        project.track(4).midiCvTrack().setLowNote(0);
+        // USB only receive -> the MIDI port track does not conflict
+        project.muxSection().midi().setInPort(MuxMidiConfig::Port::Usb);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        project.muxSection().midi().setInPort(MuxMidiConfig::Port::Both);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 1);
+
+        // MIDI route on note D0 (14) channel 14
+        auto &route = project.routing().route(2);
+        route.setTarget(Routing::Target::Tempo);
+        route.setSource(Routing::Source::Midi);
+        route.midiSource().source().setPort(Types::MidiPort::Midi);
+        route.midiSource().source().setChannel(13);
+        route.midiSource().setEvent(Routing::MidiSource::Event::NoteMomentary);
+        route.midiSource().setNote(14);
+        report = MuxMidiListModel::conflicts(project);
+        expectEqual(report.count, 2);
+        expectEqual((const char *)report.first, "Route 3");
+
+        // MIDI output on the send channel only counts when sending is enabled
+        auto &output = project.midiOutput().output(0);
+        output.setEvent(MidiOutput::Output::Event::Note);
+        output.target().setPort(Types::MidiPort::Midi);
+        output.target().setChannel(13);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 2);
+        project.muxSection().midi().setSendEnabled(true);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 3);
+    }
+
+    CASE("version 39 track loads on its own clock") {
+        // build a track as written before the mux section existed (Version39 layout)
+        NoteTrack noteTrack;
+        noteTrack.clear();
+        noteTrack.setOctave(2);
+
+        std::vector<uint8_t> buffer(256 * 1024);
+        MemoryWriter memoryWriter(buffer.data(), buffer.size());
+        VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Version39);
+        writer.writeEnum(Track::TrackMode::Note, Track::trackModeSerialize);
+        writer.write(int8_t(-1));
+        noteTrack.write(writer);
+        const uint32_t sentinel = 0xdeadbeef;
+        writer.write(sentinel);
+
+        MemoryReader memoryReader(buffer.data(), buffer.size());
+        VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+        Track track;
+        track.clear();
+        track.read(reader);
+
+        expectTrue(track.trackMode() == Track::TrackMode::Note);
+        expectTrue(track.clockSource() == Track::ClockSource::Track);
+        expectEqual(track.muxDiv(), 1);
+        expectEqual(track.noteTrack().octave(), 2);
+
+        uint32_t readSentinel = 0;
+        reader.read(readSentinel);
+        expectEqual(readSentinel, sentinel);
+    }
+}
