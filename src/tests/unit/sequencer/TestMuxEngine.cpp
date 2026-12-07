@@ -1756,6 +1756,180 @@ UNIT_TEST("MuxEngine") {
         h.simulator->wait(10);
     }
 
+    // CC 48 messages sent: (tick, value), on a channel and port
+    struct OctaSent { uint32_t tick; int value; };
+    auto octaSent = [] (Harness &h, int channel = 10, int port = 0) {
+        std::vector<OctaSent> result;
+        for (const auto &e : h.midi.events) {
+            if (e.port == port && e.message.isControlChange() && e.message.controlNumber() == 48 && e.message.channel() == channel) {
+                result.push_back({ e.tick, e.message.controlValue() });
+            }
+        }
+        return result;
+    };
+
+    CASE("octa freeze out: freeze sequencer step sends 127 once, 0 once when it ends; release Off sends nothing") {
+        Harness &h = midiHarness();
+        auto &midi = h.project().muxSection().midi();
+        midi.setOctaOutEnabled(true);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(48);
+        freeze.setLastStep(3);
+        freeze.setStep(1, true); // frozen 192 - 383
+        freeze.setStep(2, true); // still frozen until 575: no message in between
+        h.simulator->wait(10);
+        h.midi.events.clear();
+
+        h.run(700, [] (uint32_t) {});
+        auto sent = octaSent(h);
+        expectEqual(sent.size(), size_t(2));
+        if (sent.size() == 2) {
+            expectEqual(sent[0].tick, 192u);
+            expectEqual(sent[0].value, 127);
+            expectEqual(sent[1].tick, 576u);
+            expectEqual(sent[1].value, 0);
+        }
+
+        // release Off: only the freeze value
+        midi.setOctaOutRelease(MuxMidiConfig::OctaReleaseOff);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.run(700, [] (uint32_t) {});
+        sent = octaSent(h);
+        expectEqual(sent.size(), size_t(1));
+        if (!sent.empty()) expectEqual(sent[0].value, 127);
+
+        // out port USB, channel 3, value 100, release 20
+        midi.setOctaOutPort(MuxMidiConfig::Port::Usb);
+        midi.setOctaOutChannel(2);
+        midi.setOctaOutValue(100);
+        midi.setOctaOutRelease(20);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.run(700, [] (uint32_t) {});
+        expectEqual(octaSent(h).size(), size_t(0));
+        sent = octaSent(h, 2, 1);
+        expectEqual(sent.size(), size_t(2));
+        if (sent.size() == 2) {
+            expectEqual(sent[0].value, 100);
+            expectEqual(sent[1].value, 20);
+        }
+        midi.clear();
+    }
+
+    CASE("octa freeze out: cv and encoder freeze send it too; transport stop while frozen sends the release") {
+        Harness &h = midiHarness();
+        h.project().muxSection().midi().setOctaOutEnabled(true);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+
+        // manual (encoder) freeze 100 - 200
+        h.run(300, [&] (uint32_t tick) {
+            h.engine().muxEngine().setManualFreeze(tick >= 100 && tick < 200);
+        });
+        auto sent = octaSent(h);
+        expectEqual(sent.size(), size_t(2));
+        if (sent.size() == 2) {
+            expectTrue(sent[0].tick >= 100 && sent[0].tick <= 102 && sent[0].value == 127);
+            expectTrue(sent[1].tick >= 200 && sent[1].tick <= 202 && sent[1].value == 0);
+        }
+
+        // cv freeze, held until the transport stops: release on stop
+        auto &route = h.project().routing().route(0);
+        route.setTarget(Routing::Target::MuxFreeze);
+        route.setSource(Routing::Source::CvIn1);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.run(300, [&] (uint32_t tick) {
+            if (tick == 100) h.simulator->setAdc(0, 5.f);
+        });
+        sent = octaSent(h);
+        expectEqual(sent.size(), size_t(2));
+        if (sent.size() == 2) {
+            expectEqual(sent[0].value, 127);
+            expectEqual(sent[1].value, 0);
+        }
+        h.simulator->setAdc(0, 0.f);
+        route.clear();
+        h.project().muxSection().midi().clear();
+        h.simulator->wait(20);
+    }
+
+    CASE("octa freeze in + out on the same port and channel: no echo, no loop, sent CC coming back is ignored") {
+        Harness &h = midiHarness();
+        auto &midi = h.project().muxSection().midi();
+        midi.setOctaInEnabled(true);
+        midi.setOctaOutEnabled(true);
+        expectTrue(midi.octaLoopRisk());
+        h.simulator->wait(10);
+        h.midi.events.clear();
+
+        // freeze started by the octatrack alone: nothing is sent back
+        h.run(300, [&] (uint32_t tick) {
+            if (tick == 100) octaCC(h, 127);
+            if (tick == 200) octaCC(h, 0);
+        });
+        expectEqual(octaSent(h).size(), size_t(0));
+
+        // freeze sequencer: the sent CC comes straight back (MIDI thru): ignored, one message per edge
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(48);
+        freeze.setLastStep(3);
+        freeze.setStep(1, true); // frozen 192 - 383
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        size_t echoed = 0;
+        std::vector<uint32_t> rises, falls;
+        bool last = false;
+        h.run(700, [&] (uint32_t tick) {
+            auto sent = octaSent(h);
+            while (echoed < sent.size()) octaCC(h, sent[echoed++].value);
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !last) rises.push_back(tick);
+            if (!frozen && last) falls.push_back(tick);
+            last = frozen;
+        });
+        auto sent = octaSent(h);
+        expectEqual(sent.size(), size_t(2));
+        expectEqual(echoed, size_t(2));
+        expectEqual(rises.size(), size_t(1));
+        expectEqual(falls.size(), size_t(1));
+        if (falls.size() == 1) expectEqual(falls[0], 384u);
+        expectFalse(h.engine().muxEngine().octaFreezeIn());
+        midi.clear();
+        freeze.clear();
+    }
+
+    CASE("octa freeze out on a MuxSlave unit: sent when the master's freeze note arrives") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(48);
+        freeze.setLastStep(3);
+        freeze.setStep(1, true); // frozen 192 - 383
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.run(600, [] (uint32_t) {});
+        auto feed = h.midi.events;
+        expectEqual(octaSent(h).size(), size_t(0)); // master: octa out off
+
+        freeze.clear();
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.project().muxSection().midi().setOctaOutEnabled(true);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.runSlave(feed, 600, [] (uint32_t) {});
+        auto sent = octaSent(h);
+        expectEqual(sent.size(), size_t(2));
+        if (sent.size() == 2) {
+            expectTrue(sent[0].tick >= 192 && sent[0].tick <= 195 && sent[0].value == 127);
+            expectTrue(sent[1].tick >= 384 && sent[1].tick <= 387 && sent[1].value == 0);
+        }
+
+        h.project().muxSection().midi().clear();
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
     //----------------------------------------
     // Mux MIDI sync: sending (doc/MUX_MIDI_SYNC_SPEC.md, 2 and 3)
     //----------------------------------------

@@ -21,6 +21,7 @@ void MuxEngine::reset() {
     allNotesOff();
     resetRemote();
     _octaFrozen = false;
+    _octaLastFrozen = false;
     // transport start: RST OUT pulses on the first tick
     _startPending = true;
     _clockOutputTicks = 0;
@@ -30,6 +31,9 @@ void MuxEngine::reset() {
 void MuxEngine::stop() {
     _manualFreeze = false;
     _octaFrozen = false;
+    // stopped while frozen: the octatrack gets its release value
+    releaseOctaOut();
+    _octaLastFrozen = false;
     allNotesOff();
     _lastFrozen = false;
     _startPending = false;
@@ -49,6 +53,7 @@ bool MuxEngine::tick(uint32_t tick) {
         bool start = _startPending;
         _startPending = false;
         tickOutputs(reset || start, _remotePulse, frozen(), _remoteLastPulseValid ? _remotePeriod : 0);
+        tickOctaOut(frozen());
         return reset;
     }
 
@@ -80,6 +85,7 @@ bool MuxEngine::tick(uint32_t tick) {
     bool start = _startPending;
     _startPending = false;
     tickOutputs(muxReset || start, _pulse, frozen(), uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit);
+    tickOctaOut(frozen());
 
     return muxReset;
 }
@@ -135,13 +141,18 @@ int MuxEngine::clockValue() const {
 }
 
 bool MuxEngine::frozen() const {
+    return frozen(true);
+}
+
+bool MuxEngine::frozen(bool includeOcta) const {
+    bool octa = includeOcta && octaFreezeIn();
     if (remote()) {
         // the last freeze state received, applied while clock notes arrive; manual and octa freeze on top
-        return (_remoteFrozen && !_remoteTimedOut) || _manualFreeze || octaFreezeIn();
+        return (_remoteFrozen && !_remoteTimedOut) || _manualFreeze || octa;
     }
     // a Mux Freeze route above its threshold, manual freeze or octa freeze in forces freeze, ignoring the freeze
     // probability
-    if (_routeFreeze || _manualFreeze || octaFreezeIn()) {
+    if (_routeFreeze || _manualFreeze || octa) {
         return true;
     }
     int step = _freezeState.step();
@@ -280,6 +291,49 @@ void MuxEngine::send(uint8_t ports, const MidiMessage &message) {
 //----------------------------------------
 // MuxSlave
 //----------------------------------------
+
+void MuxEngine::tickOctaOut(bool frozen) {
+    const auto &midi = _model.project().muxSection().midi();
+    bool wasFrozen = _octaLastFrozen;
+    _octaLastFrozen = frozen;
+
+    if (!midi.octaOutEnabled()) {
+        // switched off while the out value is out: release it
+        releaseOctaOut();
+        return;
+    }
+
+    if (frozen && !wasFrozen) {
+        // a freeze started by octa freeze in alone is not sent back
+        if (this->frozen(false)) {
+            uint8_t ports = midi.octaOutPort() == MuxMidiConfig::Port::Midi ? PortMidi :
+                            midi.octaOutPort() == MuxMidiConfig::Port::Usb ? PortUsb : (PortMidi | PortUsb);
+            _octaOutSentPorts = ports;
+            _octaOutSentChannel = midi.octaOutChannel();
+            _octaOutSent = true;
+            sendOcta(ports, midi.octaOutChannel(), midi.octaOutValue());
+        }
+    } else if (!frozen && wasFrozen) {
+        releaseOctaOut();
+    }
+}
+
+void MuxEngine::releaseOctaOut() {
+    if (!_octaOutSent) {
+        return;
+    }
+    _octaOutSent = false;
+    int release = _model.project().muxSection().midi().octaOutRelease();
+    if (release != MuxMidiConfig::OctaReleaseOff) {
+        sendOcta(_octaOutSentPorts, _octaOutSentChannel, release);
+    }
+}
+
+void MuxEngine::sendOcta(uint8_t ports, int channel, int value) {
+    send(ports, MidiMessage::makeControlChange(channel, MuxMidiConfig::OctaCC, value));
+    // a CC 48 coming back (octatrack or MIDI thru) is ignored for a moment
+    _octaIgnoreTime = OctaIgnoreTime;
+}
 
 bool MuxEngine::octaFreezeIn() const {
     return _octaFrozen && _model.project().muxSection().midi().octaInEnabled();

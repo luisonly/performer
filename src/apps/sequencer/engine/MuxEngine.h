@@ -149,6 +149,17 @@ private:
     float _octaIgnoreTime = 0.f;
     static constexpr float OctaIgnoreTime = 0.05f;
 
+    // octa freeze out: CC 48 = out value when freeze starts, release value when it ends (on changes only).
+    // Not sent for a freeze started by Octa Freeze In alone (no echo back to the Octatrack).
+    bool frozen(bool includeOcta) const;
+    void tickOctaOut(bool frozen);
+    void sendOcta(uint8_t ports, int channel, int value);
+    void releaseOctaOut();
+    bool _octaLastFrozen = false;
+    bool _octaOutSent = false;      // out value sent, release pending
+    uint8_t _octaOutSentPorts = 0;  // where it was sent, the release goes there too
+    uint8_t _octaOutSentChannel = 0;
+
     // clock outputs: remaining high ticks
     void tickOutputs(bool reset, bool pulse, bool frozen, uint32_t interval);
     uint32_t _clockOutputTicks = 0;
