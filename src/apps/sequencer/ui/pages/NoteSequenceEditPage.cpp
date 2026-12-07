@@ -661,6 +661,10 @@ void NoteSequenceEditPage::encoder(EncoderEvent &event) {
 }
 
 void NoteSequenceEditPage::midi(MidiEvent &event) {
+    if (!CONFIG_MIDI_RECORDING) {
+        // MIDI recording disabled: a held step's note is not set from MIDI
+        return;
+    }
     if (!_engine.recording() && layer() == Layer::Note && _stepSelection.any()) {
         if (_project.clockSetup().filterNote()) {
             return;

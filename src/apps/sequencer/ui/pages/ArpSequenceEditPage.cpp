@@ -693,6 +693,10 @@ void ArpSequenceEditPage::encoder(EncoderEvent &event) {
 }
 
 void ArpSequenceEditPage::midi(MidiEvent &event) {
+    if (!CONFIG_MIDI_RECORDING) {
+        // MIDI recording disabled: a held step's note is not set from MIDI
+        return;
+    }
     if (!_engine.recording() && layer() == Layer::NoteVariationProbability && _stepSelection.any()) {
         auto &trackEngine = _engine.selectedTrackEngine().as<ArpTrackEngine>();
         auto &sequence = _project.selectedArpSequence();

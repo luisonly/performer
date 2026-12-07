@@ -598,6 +598,10 @@ void StochasticSequenceEditPage::encoder(EncoderEvent &event) {
 }
 
 void StochasticSequenceEditPage::midi(MidiEvent &event) {
+    if (!CONFIG_MIDI_RECORDING) {
+        // MIDI recording disabled: a held step's note is not set from MIDI
+        return;
+    }
     if (!_engine.recording() && layer() == Layer::NoteVariationProbability && _stepSelection.any()) {
         auto &trackEngine = _engine.selectedTrackEngine().as<StochasticEngine>();
         auto &sequence = _project.selectedStochasticSequence();

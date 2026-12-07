@@ -58,6 +58,11 @@
 #define CONFIG_USER_SCALE_COUNT         4
 #define CONFIG_USER_SCALE_SIZE          32
 
+// MIDI recording into sequences (doc/GATE_FREEZE_SPEC.md, 3): set to 1 to bring back
+// live record, step record and setting a held step's note from a played MIDI note.
+// MIDI/CV tracks, MIDI monitoring, the arp keyboard, MIDI routes, sync and mux MIDI are not affected.
+#define CONFIG_MIDI_RECORDING           0
+
 
 #define CONFIG_ENABLE_ASTEROIDS
 // #define CONFIG_ENABLE_INTRO

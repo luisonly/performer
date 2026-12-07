@@ -382,7 +382,8 @@ void NoteTrackEngine::changePattern() {
 void NoteTrackEngine::monitorMidi(uint32_t tick, const MidiMessage &message) {
     _recordHistory.write(tick, message);
 
-    if (_engine.recording() && _model.project().recordMode() == Types::RecordMode::StepRecord) {
+    // step record (disabled with CONFIG_MIDI_RECORDING 0)
+    if (CONFIG_MIDI_RECORDING && _engine.recording() && _model.project().recordMode() == Types::RecordMode::StepRecord) {
         _stepRecorder.process(message, *_sequence, [this] (int midiNote) { return noteFromMidiNote(midiNote); });
         if (Routing::isRouted(Routing::Target::CurrentRecordStep, _model.project().selectedTrackIndex())) {
             _sequence->setCurrentRecordStep(_stepRecorder.stepIndex(), true);
@@ -525,6 +526,10 @@ void NoteTrackEngine::triggerStep(uint32_t tick, uint32_t divisor) {
 }
 
 void NoteTrackEngine::recordStep(uint32_t tick, uint32_t divisor) {
+    // live record (disabled with CONFIG_MIDI_RECORDING 0)
+    if (!CONFIG_MIDI_RECORDING) {
+        return;
+    }
 
     if (!_engine.state().recording() || _model.project().recordMode() == Types::RecordMode::StepRecord || _sequenceState.prevStep()==-1) {
         return;

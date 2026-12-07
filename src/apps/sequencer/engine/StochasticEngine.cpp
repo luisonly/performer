@@ -670,6 +670,11 @@ void StochasticEngine::retriggerHeldStep(uint32_t tick, uint32_t divisor) {
 }
 
 void StochasticEngine::recordStep(uint32_t tick, uint32_t divisor) {
+    // live record (disabled with CONFIG_MIDI_RECORDING 0)
+    if (!CONFIG_MIDI_RECORDING) {
+        return;
+    }
+
     if (!_engine.state().recording() || _model.project().recordMode() == Types::RecordMode::StepRecord || _sequenceState.prevStep() < 0) {
         return;
     }
