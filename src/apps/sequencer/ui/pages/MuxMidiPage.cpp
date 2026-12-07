@@ -12,7 +12,9 @@ MuxMidiPage::MuxMidiPage(PageManager &manager, PageContext &context) :
 
 void MuxMidiPage::enter() {
     ListPage::enter();
-    if (MuxMidiListModel::conflicts(_project).count > 0) {
+    if (_project.muxSection().midi().octaLoopRisk()) {
+        showMessage("OCTA IN/OUT SAME PORT+CH: LOOP RISK", 2000);
+    } else if (MuxMidiListModel::conflicts(_project).count > 0) {
         showMessage("MUX MIDI CONFLICT, SEE LAST ROW", 2000);
     }
 }
@@ -22,7 +24,10 @@ void MuxMidiPage::draw(Canvas &canvas) {
     WindowPainter::drawHeader(canvas, _model, _engine, "MUX MIDI");
 
     int row = selectedRow();
-    const char *group = MuxMidiListModel::isSendItem(row) ? "SEND" : (MuxMidiListModel::isReceiveItem(row) ? "RECEIVE" : "CONFLICTS");
+    const char *group = MuxMidiListModel::isSendItem(row) ? "SEND" :
+                        MuxMidiListModel::isReceiveItem(row) ? "RECEIVE" :
+                        MuxMidiListModel::isOctaItem(row) ? (_project.muxSection().midi().octaLoopRisk() ? "OCTA LOOP!" : "OCTA CC48") :
+                        "CONFLICTS";
     WindowPainter::drawActiveFunction(canvas, group);
     WindowPainter::drawFooter(canvas);
 

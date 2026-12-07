@@ -153,6 +153,12 @@ void MuxFreezeSequence::read(VersionedSerializedReader &reader) {
 //----------------------------------------
 
 constexpr int MuxMidiConfig::DefaultNotes[MuxMidiConfig::ControlCount];
+constexpr int MuxMidiConfig::OctaCC;
+constexpr int MuxMidiConfig::DefaultOctaChannel;
+constexpr int MuxMidiConfig::DefaultOctaThreshold;
+constexpr int MuxMidiConfig::DefaultOctaOutValue;
+constexpr int MuxMidiConfig::DefaultOctaOutRelease;
+constexpr int MuxMidiConfig::OctaReleaseOff;
 
 void MuxMidiConfig::clear() {
     _sendEnabled = DefaultSendEnabled;
@@ -164,6 +170,19 @@ void MuxMidiConfig::clear() {
         _outNotes[i] = DefaultNotes[i];
         _inNotes[i] = DefaultNotes[i];
     }
+    clearOcta();
+}
+
+void MuxMidiConfig::clearOcta() {
+    _octaInEnabled = false;
+    _octaInPort = Port::Midi;
+    _octaInChannel = DefaultOctaChannel;
+    _octaThreshold = DefaultOctaThreshold;
+    _octaOutEnabled = false;
+    _octaOutPort = Port::Midi;
+    _octaOutChannel = DefaultOctaChannel;
+    _octaOutValue = DefaultOctaOutValue;
+    _octaOutRelease = DefaultOctaOutRelease;
 }
 
 void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
@@ -174,6 +193,15 @@ void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(_inPort);
     writer.write(_inChannel);
     writer.write(_inNotes);
+    writer.write(_octaInEnabled);
+    writer.write(_octaInPort);
+    writer.write(_octaInChannel);
+    writer.write(_octaThreshold);
+    writer.write(_octaOutEnabled);
+    writer.write(_octaOutPort);
+    writer.write(_octaOutChannel);
+    writer.write(_octaOutValue);
+    writer.write(_octaOutRelease);
 }
 
 void MuxMidiConfig::read(VersionedSerializedReader &reader) {
@@ -184,6 +212,27 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     reader.read(_inPort);
     reader.read(_inChannel);
     reader.read(_inNotes);
+    // octa freeze added in Version47, older projects load the defaults (both off)
+    if (reader.dataVersion() >= ProjectVersion::Version47) {
+        reader.read(_octaInEnabled);
+        reader.read(_octaInPort);
+        reader.read(_octaInChannel);
+        reader.read(_octaThreshold);
+        reader.read(_octaOutEnabled);
+        reader.read(_octaOutPort);
+        reader.read(_octaOutChannel);
+        reader.read(_octaOutValue);
+        reader.read(_octaOutRelease);
+        setOctaInPort(_octaInPort);
+        setOctaInChannel(_octaInChannel);
+        setOctaThreshold(_octaThreshold);
+        setOctaOutPort(_octaOutPort);
+        setOctaOutChannel(_octaOutChannel);
+        setOctaOutValue(_octaOutValue);
+        setOctaOutRelease(_octaOutRelease);
+    } else {
+        clearOcta();
+    }
 
     // sanitize
     setOutPort(_outPort);

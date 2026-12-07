@@ -24,6 +24,16 @@ public:
         InClockNote,
         InResetNote,
         InFreezeNote,
+        // octa freeze (doc/OCTA_FREEZE_SPEC.md), CC 48 shown in the header
+        OctaInEnabled,
+        OctaInPort,
+        OctaInChannel,
+        OctaThreshold,
+        OctaOutEnabled,
+        OctaOutPort,
+        OctaOutChannel,
+        OctaOutValue,
+        OctaOutRelease,
         // report
         Conflicts,
         Last
@@ -31,18 +41,26 @@ public:
 
     static bool isSendItem(int row) { return row <= OutFreezeNote; }
     static bool isReceiveItem(int row) { return row >= InPort && row <= InFreezeNote; }
+    static bool isOctaItem(int row) { return row >= OctaInEnabled && row <= OctaOutRelease; }
 
     // Conflicts with other MIDI users:
     // - receive: MIDI-sourced routes and MIDI/CV tracks listening to a control note on the receive port and
     //   channel (in MuxSlave those notes are consumed by the mux section and never reach them)
     // - send (when enabled): MIDI outputs on the send port and channel (their notes mix with the control notes)
+    // - octa in (when on): MIDI-sourced CC routes on CC 48, port and channel (octa freeze consumes those CCs)
+    // - octa out (when on): MIDI outputs sending CC 48 on the octa out port and channel
+    // - octa in and out on the same channel and port: a CC sent back could loop
     struct ConflictReport {
         int count = 0;
         FixedStringBuilder<16> first;
 
         void add(const char *what, int index) {
             if (count++ == 0) {
-                first("%s %d", what, index + 1);
+                if (index < 0) {
+                    first("%s", what);
+                } else {
+                    first("%s %d", what, index + 1);
+                }
             }
         }
     };
@@ -123,6 +141,43 @@ public:
             }
         }
 
+        // octa in: CC routes on CC 48
+        if (midi.octaInEnabled()) {
+            for (int i = 0; i < CONFIG_ROUTE_COUNT; ++i) {
+                const auto &route = routing.route(i);
+                if (!route.active() || route.source() != Routing::Source::Midi) {
+                    continue;
+                }
+                const auto &midiSource = route.midiSource();
+                const auto &source = midiSource.source();
+                bool isCC = midiSource.event() == Routing::MidiSource::Event::ControlAbsolute ||
+                            midiSource.event() == Routing::MidiSource::Event::ControlRelative;
+                if (isCC && midiSource.controlNumber() == MuxMidiConfig::OctaCC &&
+                    portMatches(midi.octaInPort(), source.port()) && (source.isOmni() || source.channel() == midi.octaInChannel())) {
+                    report.add("Route", i);
+                }
+            }
+        }
+
+        // octa out: MIDI outputs sending CC 48
+        if (midi.octaOutEnabled()) {
+            const auto &midiOutput = project.midiOutput();
+            for (int i = 0; i < CONFIG_MIDI_OUTPUT_COUNT; ++i) {
+                const auto &output = midiOutput.output(i);
+                if (output.event() != MidiOutput::Output::Event::ControlChange || output.controlNumber() != MuxMidiConfig::OctaCC) {
+                    continue;
+                }
+                const auto &target = output.target();
+                if (portMatches(midi.octaOutPort(), target.port()) && target.channel() == midi.octaOutChannel()) {
+                    report.add("MidiOut", i);
+                }
+            }
+        }
+
+        if (midi.octaLoopRisk()) {
+            report.add("OctaLoop", -1);
+        }
+
         return report;
     }
 
@@ -163,6 +218,15 @@ public:
         case InClockNote:   midi.editInNote(MuxMidiConfig::Clock, value, shift); break;
         case InResetNote:   midi.editInNote(MuxMidiConfig::Reset, value, shift); break;
         case InFreezeNote:  midi.editInNote(MuxMidiConfig::Freeze, value, shift); break;
+        case OctaInEnabled: midi.editOctaInEnabled(value, shift); break;
+        case OctaInPort:    midi.editOctaInPort(value, shift); break;
+        case OctaInChannel: midi.editOctaInChannel(value, shift); break;
+        case OctaThreshold: midi.editOctaThreshold(value, shift); break;
+        case OctaOutEnabled:midi.editOctaOutEnabled(value, shift); break;
+        case OctaOutPort:   midi.editOctaOutPort(value, shift); break;
+        case OctaOutChannel:midi.editOctaOutChannel(value, shift); break;
+        case OctaOutValue:  midi.editOctaOutValue(value, shift); break;
+        case OctaOutRelease:midi.editOctaOutRelease(value, shift); break;
         case Conflicts:
         case Last:          break;
         }
@@ -170,11 +234,17 @@ public:
 
     virtual int indexedCount(int row) const override {
         switch (Item(row)) {
-        case SendEnabled:   return 2;
+        case SendEnabled:
+        case OctaInEnabled:
+        case OctaOutEnabled:return 2;
         case OutPort:
-        case InPort:        return int(MuxMidiConfig::Port::Last);
+        case InPort:
+        case OctaInPort:
+        case OctaOutPort:   return int(MuxMidiConfig::Port::Last);
         case OutChannel:
-        case InChannel:     return 16;
+        case InChannel:
+        case OctaInChannel:
+        case OctaOutChannel:return 16;
         default:            break;
         }
         return -1;
@@ -188,6 +258,12 @@ public:
         case InPort:        return int(midi.inPort());
         case OutChannel:    return midi.outChannel();
         case InChannel:     return midi.inChannel();
+        case OctaInEnabled: return midi.octaInEnabled() ? 1 : 0;
+        case OctaOutEnabled:return midi.octaOutEnabled() ? 1 : 0;
+        case OctaInPort:    return int(midi.octaInPort());
+        case OctaOutPort:   return int(midi.octaOutPort());
+        case OctaInChannel: return midi.octaInChannel();
+        case OctaOutChannel:return midi.octaOutChannel();
         default:            break;
         }
         return -1;
@@ -204,6 +280,12 @@ public:
         case InPort:        midi.setInPort(MuxMidiConfig::Port(index)); break;
         case OutChannel:    midi.setOutChannel(index); break;
         case InChannel:     midi.setInChannel(index); break;
+        case OctaInEnabled: midi.setOctaInEnabled(index == 1); break;
+        case OctaOutEnabled:midi.setOctaOutEnabled(index == 1); break;
+        case OctaInPort:    midi.setOctaInPort(MuxMidiConfig::Port(index)); break;
+        case OctaOutPort:   midi.setOctaOutPort(MuxMidiConfig::Port(index)); break;
+        case OctaInChannel: midi.setOctaInChannel(index); break;
+        case OctaOutChannel:midi.setOctaOutChannel(index); break;
         default:            break;
         }
     }
@@ -226,6 +308,15 @@ private:
         case InClockNote:   return "In Clock";
         case InResetNote:   return "In Reset";
         case InFreezeNote:  return "In Freeze";
+        case OctaInEnabled: return "Octa In";
+        case OctaInPort:    return "Octa In Port";
+        case OctaInChannel: return "Octa In Ch";
+        case OctaThreshold: return "Octa Threshold";
+        case OctaOutEnabled:return "Octa Out";
+        case OctaOutPort:   return "Octa Out Port";
+        case OctaOutChannel:return "Octa Out Ch";
+        case OctaOutValue:  return "Octa Out Value";
+        case OctaOutRelease:return "Octa Release";
         case Conflicts:     return "Conflicts";
         case Last:          break;
         }
@@ -246,6 +337,15 @@ private:
         case InClockNote:   midi.printInNote(MuxMidiConfig::Clock, str); break;
         case InResetNote:   midi.printInNote(MuxMidiConfig::Reset, str); break;
         case InFreezeNote:  midi.printInNote(MuxMidiConfig::Freeze, str); break;
+        case OctaInEnabled: midi.printOctaInEnabled(str); break;
+        case OctaInPort:    midi.printOctaInPort(str); break;
+        case OctaInChannel: midi.printOctaInChannel(str); break;
+        case OctaThreshold: midi.printOctaThreshold(str); break;
+        case OctaOutEnabled:midi.printOctaOutEnabled(str); break;
+        case OctaOutPort:   midi.printOctaOutPort(str); break;
+        case OctaOutChannel:midi.printOctaOutChannel(str); break;
+        case OctaOutValue:  midi.printOctaOutValue(str); break;
+        case OctaOutRelease:midi.printOctaOutRelease(str); break;
         case Conflicts: {
             auto report = conflicts(_project);
             if (report.count == 0) {

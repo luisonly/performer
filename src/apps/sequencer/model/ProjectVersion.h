@@ -137,6 +137,9 @@ enum ProjectVersion {
     // added ClockSetup::clockOutputSource
     Version46 = 46,
 
+    // added MuxMidiConfig octa freeze (CC48 in / out)
+    Version47 = 47,
+
 
     // automatically derive latest version
     Last,

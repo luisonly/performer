@@ -312,6 +312,76 @@ public:
     void editInNote(Control control, int value, bool shift) { setInNote(control, inNote(control) + value * (shift ? 12 : 1)); }
     void printInNote(Control control, StringBuilder &str) const { printNote(str, inNote(control)); }
 
+    // octa freeze (doc/OCTA_FREEZE_SPEC.md): CC 48 (Octatrack crossfader) in forces freeze, out follows freeze
+
+    static constexpr int OctaCC = 48;
+    static constexpr int DefaultOctaChannel = 10; // 0-based, channel 11
+    static constexpr int DefaultOctaThreshold = 64;
+    static constexpr int DefaultOctaOutValue = 127;
+    static constexpr int DefaultOctaOutRelease = 0;
+    static constexpr int OctaReleaseOff = -1;
+
+    static bool portsOverlap(Port a, Port b) { return a == Port::Both || b == Port::Both || a == b; }
+
+    bool octaInEnabled() const { return _octaInEnabled; }
+    void setOctaInEnabled(bool enabled) { _octaInEnabled = enabled; }
+    void editOctaInEnabled(int value, bool shift) { setOctaInEnabled(value > 0); }
+    void printOctaInEnabled(StringBuilder &str) const { str(_octaInEnabled ? "On" : "Off"); }
+
+    Port octaInPort() const { return _octaInPort; }
+    void setOctaInPort(Port port) { _octaInPort = ModelUtils::clampedEnum(port); }
+    void editOctaInPort(int value, bool shift) { setOctaInPort(ModelUtils::adjustedEnum(octaInPort(), value)); }
+    void printOctaInPort(StringBuilder &str) const { str(portName(octaInPort())); }
+
+    int octaInChannel() const { return _octaInChannel; }
+    void setOctaInChannel(int channel) { _octaInChannel = clamp(channel, 0, 15); }
+    void editOctaInChannel(int value, bool shift) { setOctaInChannel(octaInChannel() + value); }
+    void printOctaInChannel(StringBuilder &str) const { printChannel(str, octaInChannel()); }
+
+    // CC value >= threshold: octa freeze active
+    int octaThreshold() const { return _octaThreshold; }
+    void setOctaThreshold(int threshold) { _octaThreshold = clamp(threshold, 1, 127); }
+    void editOctaThreshold(int value, bool shift) { setOctaThreshold(octaThreshold() + value * (shift ? 10 : 1)); }
+    void printOctaThreshold(StringBuilder &str) const { str("%d", octaThreshold()); }
+
+    bool octaOutEnabled() const { return _octaOutEnabled; }
+    void setOctaOutEnabled(bool enabled) { _octaOutEnabled = enabled; }
+    void editOctaOutEnabled(int value, bool shift) { setOctaOutEnabled(value > 0); }
+    void printOctaOutEnabled(StringBuilder &str) const { str(_octaOutEnabled ? "On" : "Off"); }
+
+    Port octaOutPort() const { return _octaOutPort; }
+    void setOctaOutPort(Port port) { _octaOutPort = ModelUtils::clampedEnum(port); }
+    void editOctaOutPort(int value, bool shift) { setOctaOutPort(ModelUtils::adjustedEnum(octaOutPort(), value)); }
+    void printOctaOutPort(StringBuilder &str) const { str(portName(octaOutPort())); }
+
+    int octaOutChannel() const { return _octaOutChannel; }
+    void setOctaOutChannel(int channel) { _octaOutChannel = clamp(channel, 0, 15); }
+    void editOctaOutChannel(int value, bool shift) { setOctaOutChannel(octaOutChannel() + value); }
+    void printOctaOutChannel(StringBuilder &str) const { printChannel(str, octaOutChannel()); }
+
+    // CC value sent when freeze starts
+    int octaOutValue() const { return _octaOutValue; }
+    void setOctaOutValue(int value) { _octaOutValue = clamp(value, 1, 127); }
+    void editOctaOutValue(int value, bool shift) { setOctaOutValue(octaOutValue() + value * (shift ? 10 : 1)); }
+    void printOctaOutValue(StringBuilder &str) const { str("%d", octaOutValue()); }
+
+    // CC value sent when freeze ends, OctaReleaseOff: nothing is sent
+    int octaOutRelease() const { return _octaOutRelease; }
+    void setOctaOutRelease(int value) { _octaOutRelease = clamp(value, int(OctaReleaseOff), 127); }
+    void editOctaOutRelease(int value, bool shift) { setOctaOutRelease(octaOutRelease() + value * (shift ? 10 : 1)); }
+    void printOctaOutRelease(StringBuilder &str) const {
+        if (_octaOutRelease == OctaReleaseOff) {
+            str("Off");
+        } else {
+            str("%d", int(_octaOutRelease));
+        }
+    }
+
+    // in and out both on, same channel, overlapping ports: CC48 sent back could trigger freeze again
+    bool octaLoopRisk() const {
+        return _octaInEnabled && _octaOutEnabled && _octaInChannel == _octaOutChannel && portsOverlap(_octaInPort, _octaOutPort);
+    }
+
     // control receiving the given note on the receive channel, or ControlCount
     Control inControl(int note) const {
         for (int i = 0; i < ControlCount; ++i) {
@@ -328,6 +398,8 @@ public:
     void read(VersionedSerializedReader &reader);
 
 private:
+    void clearOcta();
+
     bool _sendEnabled;
     Port _outPort;
     uint8_t _outChannel;
@@ -335,6 +407,15 @@ private:
     Port _inPort;
     uint8_t _inChannel;
     uint8_t _inNotes[ControlCount];
+    bool _octaInEnabled;
+    Port _octaInPort;
+    uint8_t _octaInChannel;
+    uint8_t _octaThreshold;
+    bool _octaOutEnabled;
+    Port _octaOutPort;
+    uint8_t _octaOutChannel;
+    uint8_t _octaOutValue;
+    int8_t _octaOutRelease;
 };
 
 class MuxSection {

@@ -525,6 +525,127 @@ UNIT_TEST("MuxSection") {
         expectEqual(MuxMidiListModel::conflicts(project).count, 3);
     }
 
+    CASE("octa freeze settings: defaults, ranges, round trip, version 46 loads defaults") {
+        MuxMidiConfig d;
+        d.clear();
+        expectFalse(d.octaInEnabled());
+        expectTrue(d.octaInPort() == MuxMidiConfig::Port::Midi);
+        expectEqual(d.octaInChannel(), 10);
+        expectEqual(d.octaThreshold(), 64);
+        expectFalse(d.octaOutEnabled());
+        expectTrue(d.octaOutPort() == MuxMidiConfig::Port::Midi);
+        expectEqual(d.octaOutChannel(), 10);
+        expectEqual(d.octaOutValue(), 127);
+        expectEqual(d.octaOutRelease(), 0);
+        expectFalse(d.octaLoopRisk());
+
+        // ranges: threshold / value 1-127, release Off (-1) / 0-127
+        d.setOctaThreshold(0);
+        expectEqual(d.octaThreshold(), 1);
+        d.setOctaOutValue(200);
+        expectEqual(d.octaOutValue(), 127);
+        d.setOctaOutRelease(0);
+        d.editOctaOutRelease(-1, false);
+        expectEqual(d.octaOutRelease(), int(MuxMidiConfig::OctaReleaseOff));
+        d.editOctaOutRelease(-1, false);
+        expectEqual(d.octaOutRelease(), int(MuxMidiConfig::OctaReleaseOff));
+        FixedStringBuilder<16> str;
+        d.printOctaOutRelease(str);
+        expectEqual((const char *)str, "Off");
+
+        MuxSection a;
+        a.clear();
+        auto &m = a.midi();
+        m.setOctaInEnabled(true);
+        m.setOctaInPort(MuxMidiConfig::Port::Usb);
+        m.setOctaInChannel(3);
+        m.setOctaThreshold(90);
+        m.setOctaOutEnabled(true);
+        m.setOctaOutPort(MuxMidiConfig::Port::Both);
+        m.setOctaOutChannel(5);
+        m.setOctaOutValue(100);
+        m.setOctaOutRelease(MuxMidiConfig::OctaReleaseOff);
+
+        for (uint32_t version : { uint32_t(ProjectVersion::Latest), uint32_t(ProjectVersion::Version46) }) {
+            std::vector<uint8_t> buffer(64 * 1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+            a.write(writer);
+
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+            MuxSection b;
+            b.clear();
+            // older files must not keep whatever was set before loading
+            b.midi().setOctaInEnabled(true);
+            b.midi().setOctaOutRelease(77);
+            b.read(reader);
+
+            bool latest = version == uint32_t(ProjectVersion::Latest);
+            const auto &r = b.midi();
+            expectEqual(r.octaInEnabled(), latest);
+            expectTrue(r.octaInPort() == (latest ? MuxMidiConfig::Port::Usb : MuxMidiConfig::Port::Midi));
+            expectEqual(r.octaInChannel(), latest ? 3 : 10);
+            expectEqual(r.octaThreshold(), latest ? 90 : 64);
+            expectEqual(r.octaOutEnabled(), latest);
+            expectTrue(r.octaOutPort() == (latest ? MuxMidiConfig::Port::Both : MuxMidiConfig::Port::Midi));
+            expectEqual(r.octaOutChannel(), latest ? 5 : 10);
+            expectEqual(r.octaOutValue(), latest ? 100 : 127);
+            expectEqual(r.octaOutRelease(), latest ? int(MuxMidiConfig::OctaReleaseOff) : 0);
+        }
+    }
+
+    CASE("octa freeze conflicts: CC48 routes, CC48 MIDI outputs, in/out loop") {
+        auto &project = projectARef();
+        project.clear();
+        auto &midi = project.muxSection().midi();
+
+        // CC 48 route on channel 11, MIDI port: only a conflict while octa in is on
+        auto &route = project.routing().route(1);
+        route.setTarget(Routing::Target::Tempo);
+        route.setSource(Routing::Source::Midi);
+        route.midiSource().source().setPort(Types::MidiPort::Midi);
+        route.midiSource().source().setChannel(10);
+        route.midiSource().setEvent(Routing::MidiSource::Event::ControlAbsolute);
+        route.midiSource().setControlNumber(48);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        midi.setOctaInEnabled(true);
+        auto report = MuxMidiListModel::conflicts(project);
+        expectEqual(report.count, 1);
+        expectEqual((const char *)report.first, "Route 2");
+        route.midiSource().setControlNumber(49);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        route.clear();
+
+        // MIDI output sending CC 48 on channel 11: only while octa out is on
+        auto &output = project.midiOutput().output(3);
+        output.setEvent(MidiOutput::Output::Event::ControlChange);
+        output.setControlNumber(48);
+        output.target().setPort(Types::MidiPort::Midi);
+        output.target().setChannel(10);
+        midi.setOctaInEnabled(false);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        midi.setOctaOutEnabled(true);
+        report = MuxMidiListModel::conflicts(project);
+        expectEqual(report.count, 1);
+        expectEqual((const char *)report.first, "MidiOut 4");
+        output.setEvent(MidiOutput::Output::Event::None);
+
+        // in and out on the same channel, overlapping ports: loop risk
+        midi.setOctaInEnabled(true);
+        expectTrue(midi.octaLoopRisk());
+        report = MuxMidiListModel::conflicts(project);
+        expectEqual(report.count, 1);
+        expectEqual((const char *)report.first, "OctaLoop");
+        midi.setOctaOutPort(MuxMidiConfig::Port::Usb);
+        expectFalse(midi.octaLoopRisk());
+        midi.setOctaInPort(MuxMidiConfig::Port::Both);
+        expectTrue(midi.octaLoopRisk());
+        midi.setOctaOutChannel(11);
+        expectFalse(midi.octaLoopRisk());
+        project.clear();
+    }
+
     CASE("version 39 track loads on its own clock") {
         // build a track as written before the mux section existed (Version39 layout)
         NoteTrack noteTrack;
