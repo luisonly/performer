@@ -319,6 +319,61 @@ UNIT_TEST("MuxSection") {
         }
     }
 
+    CASE("track clock source defaults to Mux on every init path (MUX_CLOCK_OUTPUT_SPEC addendum A)") {
+        auto &project = projectARef();
+        project.clear();
+        // init a single track
+        project.track(3).setClockSource(Track::ClockSource::Track);
+        project.track(3).setMuxDiv(4);
+        project.track(3).clear();
+        expectTrue(project.track(3).clockSource() == Track::ClockSource::Mux);
+        expectEqual(project.track(3).muxDiv(), 1);
+        // changing the track type keeps the setting
+        project.track(4).setClockSource(Track::ClockSource::Track);
+        for (auto mode : { Track::TrackMode::Curve, Track::TrackMode::Stochastic, Track::TrackMode::Logic, Track::TrackMode::Note }) {
+            project.setTrackMode(2, mode);
+            project.setTrackMode(4, mode);
+            expectTrue(project.track(2).clockSource() == Track::ClockSource::Mux);
+            expectTrue(project.track(4).clockSource() == Track::ClockSource::Track);
+        }
+        // paste (same assignment the clipboard does) copies the setting; init brings back Mux
+        project.track(5) = project.track(4);
+        expectTrue(project.track(5).clockSource() == Track::ClockSource::Track);
+        project.track(5).clear();
+        expectTrue(project.track(5).clockSource() == Track::ClockSource::Mux);
+        // init project
+        project.clear();
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
+            expectTrue(project.track(t).clockSource() == Track::ClockSource::Mux);
+            expectEqual(project.track(t).muxDiv(), 1);
+        }
+    }
+
+    CASE("clock output source: default Mux, round trip, version 45 loads Master") {
+        ClockSetup a;
+        a.clear();
+        expectTrue(a.clockOutputSource() == ClockSetup::ClockOutputSource::Mux);
+        for (uint32_t version : { uint32_t(ProjectVersion::Latest), uint32_t(ProjectVersion::Version45) }) {
+            for (auto source : { ClockSetup::ClockOutputSource::Mux, ClockSetup::ClockOutputSource::Master }) {
+                a.setClockOutputSource(source);
+                a.setClockOutputPulse(7);
+                std::vector<uint8_t> buffer(1024);
+                MemoryWriter memoryWriter(buffer.data(), buffer.size());
+                VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+                a.write(writer);
+                MemoryReader memoryReader(buffer.data(), buffer.size());
+                VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
+                ClockSetup b;
+                b.clear();
+                b.read(reader);
+                // a version 45 reader never reads the source byte
+                bool latest = version == uint32_t(ProjectVersion::Latest);
+                expectTrue(b.clockOutputSource() == (latest ? source : ClockSetup::ClockOutputSource::Master));
+                expectEqual(b.clockOutputPulse(), 7);
+            }
+        }
+    }
+
     CASE("project round trip") {
         projectARef().clear();
         projectARef().track(2).setClockSource(Track::ClockSource::Track);

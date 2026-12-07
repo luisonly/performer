@@ -134,6 +134,9 @@ enum ProjectVersion {
     // added NoteSequence::Step::gateFreeze
     Version45 = 45,
 
+    // added ClockSetup::clockOutputSource
+    Version46 = 46,
+
 
     // automatically derive latest version
     Last,

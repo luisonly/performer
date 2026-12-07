@@ -56,10 +56,51 @@ struct MidiRecorder : public sim::TargetOutputHandler {
     }
 };
 
+// records CLK OUT (pin 0) / RST OUT (pin 1) edges with the engine tick they were written on, in write order
+struct DioRecorder : public sim::TargetOutputHandler {
+    struct Edge {
+        uint32_t tick;
+        int pin;
+        bool value;
+    };
+
+    std::function<uint32_t()> currentTick;
+    std::vector<Edge> edges;
+    bool last[2] = { false, false };
+
+    void writeDigitalOutput(int pin, bool value) override {
+        if (pin >= 0 && pin < 2 && value != last[pin]) {
+            last[pin] = value;
+            edges.push_back({ currentTick(), pin, value });
+        }
+    }
+
+    std::vector<uint32_t> ticks(int pin, bool value) const {
+        std::vector<uint32_t> result;
+        for (const auto &e : edges) {
+            if (e.pin == pin && e.value == value) {
+                result.push_back(e.tick);
+            }
+        }
+        return result;
+    }
+
+    // index of the first edge of a pin / value on a tick, -1 if none
+    int index(int pin, bool value, uint32_t tick) const {
+        for (size_t i = 0; i < edges.size(); ++i) {
+            if (edges[i].pin == pin && edges[i].value == value && edges[i].tick == tick) {
+                return int(i);
+            }
+        }
+        return -1;
+    }
+};
+
 struct Harness {
     std::unique_ptr<SequencerApp> app;
     std::unique_ptr<sim::Simulator> simulator;
     MidiRecorder midi;
+    DioRecorder dio;
 
     Harness() {
         simulator.reset(new sim::Simulator({
@@ -74,6 +115,8 @@ struct Harness {
 
         midi.currentTick = [this] () { return engine().tick(); };
         simulator->registerTargetOutputObserver(&midi);
+        dio.currentTick = [this] () { return engine().tick(); };
+        simulator->registerTargetOutputObserver(&dio);
     }
 
     Project &project() { return app->model.project(); }
@@ -1319,6 +1362,247 @@ UNIT_TEST("MuxEngine") {
     }
 
     //----------------------------------------
+    // Mux clock on CLK OUT / RST OUT (doc/MUX_CLOCK_OUTPUT_SPEC.md)
+    //----------------------------------------
+
+    constexpr int ClkOut = 0;
+    constexpr int RstOut = 1;
+
+    auto constantClock = [] (Harness &h, int value) {
+        auto &clock = h.project().muxSection().clockSequence(0);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) clock.setStep(s, value);
+    };
+    auto inRange = [] (const std::vector<uint32_t> &ticks, uint32_t from, uint32_t to) {
+        size_t n = 0;
+        for (auto t : ticks) if (t >= from && t < to) ++n;
+        return n;
+    };
+
+    CASE("clock out: new project uses Mux, CLK OUT on every mux pulse, RST OUT on start before the clock") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        expectTrue(h.project().clockSetup().clockOutputFromMux());
+        constantClock(h, 12);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+
+        h.run(500, [] (uint32_t) {});
+        auto rises = h.dio.ticks(ClkOut, true);
+        auto falls = h.dio.ticks(ClkOut, false);
+        std::vector<uint32_t> expected = { 0, 96, 192, 288, 384, 480 };
+        expectEqual(rises.size(), expected.size());
+        for (size_t i = 0; i < expected.size() && i < rises.size(); ++i) expectEqual(rises[i], expected[i]);
+        // 1 ms pulse at 120 BPM: one tick
+        for (size_t i = 0; i < rises.size() && i < falls.size(); ++i) expectEqual(falls[i] - rises[i], 1u);
+
+        // reset measure off: RST OUT only on transport start, written before CLK OUT on the same tick
+        auto resets = h.dio.ticks(RstOut, true);
+        expectEqual(resets.size(), size_t(1));
+        if (resets.size() == 1) expectEqual(resets[0], 0u);
+        expectTrue(h.dio.index(RstOut, true, 0) >= 0);
+        expectTrue(h.dio.index(RstOut, true, 0) < h.dio.index(ClkOut, true, 0));
+        // stopped: both low
+        expectFalse(h.dio.last[ClkOut]);
+        expectFalse(h.dio.last[RstOut]);
+    }
+
+    CASE("clock out: Clock Speed alternating 6/12 alternates 1/16 and 1/8 spacing") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setDivisor(48);
+        clock.setLastStep(1);
+        clock.setStep(0, 6);
+        clock.setStep(1, 12);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+
+        h.run(700, [] (uint32_t) {});
+        // same moments as the mux following tracks' steps
+        std::vector<uint32_t> expected = { 0, 48, 96, 144, 240, 336, 384, 432, 480, 528, 624 };
+        auto rises = h.dio.ticks(ClkOut, true);
+        expectTrue(rises.size() >= expected.size());
+        for (size_t i = 0; i < expected.size() && i < rises.size(); ++i) expectEqual(rises[i], expected[i]);
+    }
+
+    CASE("clock out: silent while frozen (sequencer, manual, cv), MIDI clock note keeps going") {
+        Harness &h = midiHarness();
+        constantClock(h, 12);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(48);   // 1/4 steps
+        freeze.setLastStep(7);
+        freeze.setStep(2, true); // frozen 384 - 767
+        freeze.setStep(3, true);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+        h.midi.events.clear();
+
+        // manual freeze 1000 - 1200
+        h.run(1300, [&] (uint32_t tick) {
+            if (tick >= 1000 && tick < 1200) h.engine().muxEngine().setManualFreeze(true);
+            if (tick >= 1200) h.engine().muxEngine().setManualFreeze(false);
+        });
+        auto rises = h.dio.ticks(ClkOut, true);
+        auto notes = h.midi.ticks(true, ClockNote);
+        expectEqual(inRange(rises, 0, 384), size_t(4));
+        expectEqual(inRange(rises, 384, 768), size_t(0));
+        expectEqual(inRange(notes, 384, 768), size_t(4));
+        expectTrue(inRange(rises, 768, 769) == 1); // resumes on the next pulse
+        expectEqual(inRange(rises, 1010, 1200), size_t(0));
+        expectTrue(inRange(notes, 1010, 1200) >= 1);
+        expectTrue(inRange(rises, 1200, 1301) >= 1);
+
+        // cv freeze (Mux Freeze route on CV In 1 above its threshold)
+        auto &route = h.project().routing().route(0);
+        route.setTarget(Routing::Target::MuxFreeze);
+        route.setSource(Routing::Source::CvIn1);
+        h.simulator->setAdc(0, 5.f);
+        h.simulator->wait(20);
+        h.dio.edges.clear();
+        h.run(400, [] (uint32_t) {});
+        expectEqual(h.dio.ticks(ClkOut, true).size(), size_t(0));
+        h.simulator->setAdc(0, 0.f);
+        route.clear();
+        h.simulator->wait(20);
+    }
+
+    CASE("clock out: a pulse high when freeze starts keeps its width; fast rate pulses stay separate") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().clockSetup().setClockOutputPulse(20); // ~7.7 ticks at 120 BPM
+        constantClock(h, 12);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(1);  // freeze starts 4 ticks after the pulse at 96
+        freeze.setLastStep(127);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+        h.run(300, [&] (uint32_t tick) {
+            if (tick >= 100) h.engine().muxEngine().setManualFreeze(true);
+        });
+        auto rises = h.dio.ticks(ClkOut, true);
+        auto falls = h.dio.ticks(ClkOut, false);
+        expectEqual(rises.size(), size_t(2));
+        if (rises.size() == 2 && falls.size() >= 2) {
+            expectEqual(rises[1], 96u);
+            expectEqual(falls[1], 96u + 7);
+        }
+
+        // value 1: interval 8 ticks, a 20 ms pulse is capped at 4 ticks
+        h.engine().muxEngine().setManualFreeze(false);
+        constantClock(h, 1);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+        h.run(200, [] (uint32_t) {});
+        rises = h.dio.ticks(ClkOut, true);
+        falls = h.dio.ticks(ClkOut, false);
+        expectTrue(rises.size() >= 24);
+        for (size_t i = 0; i + 1 < rises.size() && i < falls.size(); ++i) {
+            expectEqual(rises[i + 1] - rises[i], 8u);
+            expectEqual(falls[i] - rises[i], 4u);
+        }
+        h.project().clockSetup().setClockOutputPulse(1);
+    }
+
+    CASE("clock out: RST OUT every 2 bars and on start, at the clock pulse, also during freeze") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        constantClock(h, 12);
+        h.project().muxSection().setResetMeasure(2);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(48);
+        freeze.setStep(0, true); // frozen for the first quarter after every mux reset
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+
+        h.run(3200, [] (uint32_t) {});
+        auto resets = h.dio.ticks(RstOut, true);
+        std::vector<uint32_t> expected = { 0, 1536, 3072 };
+        expectEqual(resets.size(), expected.size());
+        for (size_t i = 0; i < expected.size() && i < resets.size(); ++i) expectEqual(resets[i], expected[i]);
+        // frozen at every reset: no clock pulse there, the reset still goes out
+        auto rises = h.dio.ticks(ClkOut, true);
+        expectEqual(inRange(rises, 1536, 1536 + 192), size_t(0));
+        expectEqual(inRange(rises, 1536 + 192, 1536 + 193), size_t(1));
+
+        // unfrozen: reset written before the clock pulse of the same tick
+        freeze.setStep(0, false);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+        h.run(1600, [] (uint32_t) {});
+        int r = h.dio.index(RstOut, true, 1536);
+        int c = h.dio.index(ClkOut, true, 1536);
+        expectTrue(r >= 0 && c >= 0 && r < c);
+    }
+
+    CASE("clock out: Master keeps the master clock output; switching back to Mux") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        constantClock(h, 12);
+        h.project().clockSetup().setClockOutputSource(ClockSetup::ClockOutputSource::Master);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+        h.run(500, [] (uint32_t) {});
+        // output divisor 12 (1/16): 48 ticks, from the clock interrupt (ticks recorded loosely)
+        // the first pulse is written by the interrupt before the engine reports tick 0 (logged with the old tick)
+        auto rises = h.dio.ticks(ClkOut, true);
+        expectTrue(rises.size() >= 9);
+        for (size_t i = 2; i < rises.size(); ++i) {
+            uint32_t d = rises[i] - rises[i - 1];
+            expectTrue(d >= 46 && d <= 50);
+        }
+
+        h.project().clockSetup().setClockOutputSource(ClockSetup::ClockOutputSource::Mux);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+        h.run(300, [] (uint32_t) {});
+        expectEqual(h.dio.ticks(ClkOut, true).size(), size_t(4));
+    }
+
+    CASE("clock out in MuxSlave: follows the received clock notes, silent during the received freeze, reset note") {
+        Harness &h = midiHarness();
+        constantClock(h, 12);
+        h.project().muxSection().setResetMeasure(1);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(48);
+        freeze.setLastStep(3);
+        freeze.setStep(2, true); // frozen 384 - 575 (and 1152 - 1343)
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.run(1000, [] (uint32_t) {});
+        auto feed = h.midi.events;
+        auto masterClocks = h.midi.ticks(true, ClockNote);
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+        h.runSlave(feed, 1000, [] (uint32_t) {});
+        auto rises = h.dio.ticks(ClkOut, true);
+        auto falls = h.dio.ticks(ClkOut, false);
+        auto resets = h.dio.ticks(RstOut, true);
+        printf("slave clk out: %zu rises (master %zu clock notes), resets:", rises.size(), masterClocks.size());
+        for (auto t : resets) printf(" %u", t);
+        printf("\n");
+        // master pulses every 96, frozen 384 - 575: two missing
+        expectEqual(inRange(rises, 0, 380), size_t(4));
+        expectEqual(inRange(rises, 380, 570), size_t(0));
+        expectTrue(inRange(rises, 570, 1000) >= 4);
+        for (size_t i = 1; i < rises.size(); ++i) expectTrue(rises[i] - rises[i - 1] >= 94 && rises[i] - rises[i - 1] <= 98 * 3);
+        for (size_t i = 0; i < rises.size() && i < falls.size(); ++i) expectTrue(falls[i] - rises[i] <= 48);
+        // start + reset note at 768
+        expectTrue(resets.size() >= 2);
+        if (!resets.empty()) expectTrue(resets[0] <= 2);
+        expectEqual(inRange(resets, 760, 780), size_t(1));
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    //----------------------------------------
     // Mux MIDI sync: sending (doc/MUX_MIDI_SYNC_SPEC.md, 2 and 3)
     //----------------------------------------
 
@@ -1835,6 +2119,13 @@ UNIT_TEST("MuxEngine") {
             last = frozen;
         }, 0xffffffff, false);
 
+        // a master freeze on the last ticks of the run reaches the slave after its run ended: not compared
+        while (!masterRises.empty() && masterRises.back() + 3 >= Sixteenth * 64) {
+            masterRises.pop_back();
+        }
+        while (!slaveRises.empty() && !masterRises.empty() && slaveRises.back() > masterRises.back() + 3) {
+            slaveRises.pop_back();
+        }
         expectEqual(slaveRises.size(), masterRises.size());
         for (size_t i = 0; i < slaveRises.size() && i < masterRises.size(); ++i) {
             expectTrue(slaveRises[i] >= masterRises[i] && slaveRises[i] <= masterRises[i] + 3);

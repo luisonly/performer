@@ -10,6 +10,7 @@ void ClockSetup::clear() {
     _clockOutputSwing = false;
     _clockOutputPulse = 1;
     _clockOutputMode = ClockOutputMode::Reset;
+    _clockOutputSource = ClockOutputSource::Mux;
     _midiRx = true;
     _midiTx = true;
     _usbRx = false;
@@ -32,6 +33,7 @@ void ClockSetup::write(VersionedSerializedWriter &writer) const {
     writer.write(_usbRx);
     writer.write(_usbTx);
     writer.write(_filterNote);
+    writer.write(_clockOutputSource);
 }
 
 void ClockSetup::read(VersionedSerializedReader &reader) {
@@ -48,4 +50,12 @@ void ClockSetup::read(VersionedSerializedReader &reader) {
     reader.read(_usbRx);
     reader.read(_usbTx);
     reader.read(_filterNote, ProjectVersion::Version37);
+    // older projects keep the master clock on CLK OUT / RST OUT, so they behave as before
+    if (reader.dataVersion() < ProjectVersion::Version46) {
+        _clockOutputSource = ClockOutputSource::Master;
+    } else {
+        reader.read(_clockOutputSource);
+        setClockOutputSource(_clockOutputSource);
+    }
+    _dirty = true;
 }

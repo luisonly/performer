@@ -20,12 +20,19 @@ void MuxEngine::reset() {
     _lastFrozen = false;
     allNotesOff();
     resetRemote();
+    // transport start: RST OUT pulses on the first tick
+    _startPending = true;
+    _clockOutputTicks = 0;
+    _resetOutputTicks = 0;
 }
 
 void MuxEngine::stop() {
     _manualFreeze = false;
     allNotesOff();
     _lastFrozen = false;
+    _startPending = false;
+    _clockOutputTicks = 0;
+    _resetOutputTicks = 0;
     if (remote()) {
         releaseRemote();
     }
@@ -35,7 +42,12 @@ bool MuxEngine::tick(uint32_t tick) {
     if (remote()) {
         // local mux section bypassed, nothing is sent
         allNotesOff();
-        return tickRemote(tick);
+        bool reset = tickRemote(tick);
+        // clock outputs follow the received notes, pulse width capped by the time between the last two clock notes
+        bool start = _startPending;
+        _startPending = false;
+        tickOutputs(reset || start, _remotePulse, frozen(), _remoteLastPulseValid ? _remotePeriod : 0);
+        return reset;
     }
 
     // mux reset measure: sequences count ticks from the last mux reset
@@ -62,6 +74,10 @@ bool MuxEngine::tick(uint32_t tick) {
     }
 
     tickMidi(muxReset);
+
+    bool start = _startPending;
+    _startPending = false;
+    tickOutputs(muxReset || start, _pulse, frozen(), uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit);
 
     return muxReset;
 }
@@ -158,6 +174,7 @@ void MuxEngine::tickMidi(bool muxReset) {
         _pulseCounter = 0;
         _pulseStarted = true;
     }
+    _pulse = pulse;
 
     bool frozen = this->frozen();
     bool freezeChanged = frozen != _lastFrozen;
@@ -188,6 +205,32 @@ void MuxEngine::tickMidi(bool muxReset) {
         } else {
             noteOff(MuxMidiConfig::Freeze);
         }
+    }
+}
+
+void MuxEngine::tickOutputs(bool reset, bool pulse, bool frozen, uint32_t interval) {
+    // pulses already high run their full width, also when freeze starts
+    if (_clockOutputTicks > 0) {
+        --_clockOutputTicks;
+    }
+    if (_resetOutputTicks > 0) {
+        --_resetOutputTicks;
+    }
+
+    // output pulse setting (ms) in ticks, at least one tick, like the master clock output
+    float ms = _model.project().clockSetup().clockOutputPulse();
+    uint32_t width = std::max(uint32_t(1), uint32_t(_engine.tempo() * CONFIG_PPQN * ms / (60.f * 1000.f)));
+    // capped at half the interval, so fast rates never merge into one long high
+    if (interval > 0) {
+        width = std::min(width, std::max(uint32_t(1), interval / 2));
+    }
+
+    // freeze never blocks the reset
+    if (reset) {
+        _resetOutputTicks = width;
+    }
+    if (pulse && !frozen) {
+        _clockOutputTicks = width;
     }
 }
 

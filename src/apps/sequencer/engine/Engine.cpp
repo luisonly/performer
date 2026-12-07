@@ -141,6 +141,8 @@ void Engine::update() {
     // mux slave timeout
     _muxEngine.update(dt);
 
+    beginMuxClockOutputs();
+
     uint32_t tick;
     while (_clock.checkTick(&tick)) {
         _tick = tick;
@@ -157,6 +159,7 @@ void Engine::update() {
                 }
             }
         }
+        updateMuxClockOutputs();
 
         // tick track engines
         for (size_t trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
@@ -448,6 +451,10 @@ Engine::Stats Engine::stats() const {
 }
 
 void Engine::onClockOutput(const Clock::OutputState &state) {
+    // mux source: the engine drives both jacks from the mux section
+    if (_project.clockSetup().clockOutputFromMux()) {
+        return;
+    }
     _dio.clockOutput.set(state.clock);
     switch (_project.clockSetup().clockOutputMode()) {
     case ClockSetup::ClockOutputMode::Reset:
@@ -458,6 +465,39 @@ void Engine::onClockOutput(const Clock::OutputState &state) {
         break;
     case ClockSetup::ClockOutputMode::Last:
         break;
+    }
+}
+
+// Mux clock outputs are written as ticks are processed (same timing as the gate outputs). Rising edges go out at once,
+// RST OUT before CLK OUT; a falling edge waits for the next engine update if that output rose in this one, so a pulse
+// is never shorter than one engine update even when several ticks are processed at once.
+void Engine::beginMuxClockOutputs() {
+    _muxClockOutputRose = false;
+    _muxResetOutputRose = false;
+    updateMuxClockOutputs();
+}
+
+void Engine::updateMuxClockOutputs() {
+    if (!_project.clockSetup().clockOutputFromMux()) {
+        return;
+    }
+    bool reset = _muxEngine.resetOutput();
+    bool clock = _muxEngine.clockOutput();
+    if (reset && !_muxResetOutputHigh) {
+        _dio.resetOutput.set(true);
+        _muxResetOutputHigh = true;
+        _muxResetOutputRose = true;
+    } else if (!reset && _muxResetOutputHigh && !_muxResetOutputRose) {
+        _dio.resetOutput.set(false);
+        _muxResetOutputHigh = false;
+    }
+    if (clock && !_muxClockOutputHigh) {
+        _dio.clockOutput.set(true);
+        _muxClockOutputHigh = true;
+        _muxClockOutputRose = true;
+    } else if (!clock && _muxClockOutputHigh && !_muxClockOutputRose) {
+        _dio.clockOutput.set(false);
+        _muxClockOutputHigh = false;
     }
 }
 
@@ -1073,7 +1113,13 @@ void Engine::updateClockSetup() {
     // Configure clock outputs
     _clock.outputConfigure(clockSetup.clockOutputDivisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN), clockSetup.clockOutputPulse());
 
-    // Update clock outputs
+    // Update clock outputs; switching to mux starts both jacks low
+    if (clockSetup.clockOutputFromMux()) {
+        _dio.clockOutput.set(false);
+        _dio.resetOutput.set(false);
+        _muxClockOutputHigh = false;
+        _muxResetOutputHigh = false;
+    }
     onClockOutput(_clock.outputState());
 
     clockSetup.clearDirty();

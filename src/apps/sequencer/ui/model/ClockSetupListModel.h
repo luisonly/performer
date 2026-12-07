@@ -40,6 +40,7 @@ private:
         ShiftMode,
         ClockInputDivisor,
         ClockInputMode,
+        ClockOutputSource,
         ClockOutputDivisor,
         ClockOutputSwing,
         ClockOutputPulse,
@@ -58,6 +59,7 @@ private:
         case ShiftMode:         return "Shift Mode";
         case ClockInputDivisor: return "Input Divisor";
         case ClockInputMode:    return "Input Mode";
+        case ClockOutputSource: return "Output Source";
         case ClockOutputDivisor:return "Output Divisor";
         case ClockOutputSwing:  return "Output Swing";
         case ClockOutputPulse:  return "Output Pulse";
@@ -90,17 +92,34 @@ private:
         case ClockInputMode:
             _clockSetup.printClockInputMode(str);
             break;
+        case ClockOutputSource:
+            _clockSetup.printClockOutputSource(str);
+            break;
         case ClockOutputDivisor:
-            _clockSetup.printClockOutputDivisor(str);
+            // mux source: CLK OUT follows the mux pulses, divisor and swing do not apply
+            if (_clockSetup.clockOutputFromMux()) {
+                str("n/a");
+            } else {
+                _clockSetup.printClockOutputDivisor(str);
+            }
             break;
         case ClockOutputSwing:
-            _clockSetup.printClockOutputSwing(str);
+            if (_clockSetup.clockOutputFromMux()) {
+                str("n/a");
+            } else {
+                _clockSetup.printClockOutputSwing(str);
+            }
             break;
         case ClockOutputPulse:
             _clockSetup.printClockOutputPulse(str);
             break;
         case ClockOutputMode:
-            _clockSetup.printClockOutputMode(str);
+            // mux source: RST OUT always pulses
+            if (_clockSetup.clockOutputFromMux()) {
+                str("n/a");
+            } else {
+                _clockSetup.printClockOutputMode(str);
+            }
             break;
         case MidiRx:
             _clockSetup.printMidiRx(str);
@@ -136,17 +155,26 @@ private:
         case ClockInputMode:
             _clockSetup.editClockInputMode(value, shift);
             break;
+        case ClockOutputSource:
+            _clockSetup.editClockOutputSource(value, shift);
+            break;
         case ClockOutputDivisor:
-            _clockSetup.editClockOutputDivisor(value, shift);
+            if (!_clockSetup.clockOutputFromMux()) {
+                _clockSetup.editClockOutputDivisor(value, shift);
+            }
             break;
         case ClockOutputSwing:
-            _clockSetup.editClockOutputSwing(value, shift);
+            if (!_clockSetup.clockOutputFromMux()) {
+                _clockSetup.editClockOutputSwing(value, shift);
+            }
             break;
         case ClockOutputPulse:
             _clockSetup.editClockOutputPulse(value, shift);
             break;
         case ClockOutputMode:
-            _clockSetup.editClockOutputMode(value, shift);
+            if (!_clockSetup.clockOutputFromMux()) {
+                _clockSetup.editClockOutputMode(value, shift);
+            }
             break;
         case MidiRx:
             _clockSetup.editMidiRx(value, shift);

@@ -198,6 +198,14 @@ private:
     void initClock();
     void updateClockSetup();
 
+    // CLK OUT / RST OUT when Clock Out Source is Mux (doc/MUX_CLOCK_OUTPUT_SPEC.md)
+    void beginMuxClockOutputs();
+    void updateMuxClockOutputs();
+    bool _muxClockOutputHigh = false;
+    bool _muxResetOutputHigh = false;
+    bool _muxClockOutputRose = false;
+    bool _muxResetOutputRose = false;
+
     Model &_model;
     Project &_project;
     Dio &_dio;

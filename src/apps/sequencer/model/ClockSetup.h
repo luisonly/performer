@@ -73,6 +73,22 @@ public:
         Last
     };
 
+    // what drives CLK OUT / RST OUT (doc/MUX_CLOCK_OUTPUT_SPEC.md): the mux section or the master clock
+    enum class ClockOutputSource : uint8_t {
+        Mux = 0,
+        Master,
+        Last
+    };
+
+    static const char *clockOutputSourceName(ClockOutputSource source) {
+        switch (source) {
+        case ClockOutputSource::Mux:    return "Mux";
+        case ClockOutputSource::Master: return "Master";
+        case ClockOutputSource::Last:   break;
+        }
+        return nullptr;
+    }
+
     static const char *clockOutputModeName(ClockOutputMode mode) {
         switch (mode) {
         case ClockOutputMode::Reset:    return "Reset";
@@ -214,6 +230,28 @@ public:
         str("%dms", clockOutputPulse());
     }
 
+    // clockOutputSource (Mux: CLK OUT pulses on every mux pulse, RST OUT on mux resets and transport start;
+    // output divisor, swing and mode do not apply)
+
+    ClockOutputSource clockOutputSource() const { return _clockOutputSource; }
+    void setClockOutputSource(ClockOutputSource source) {
+        source = ModelUtils::clampedEnum(source);
+        if (source != _clockOutputSource) {
+            _clockOutputSource = source;
+            _dirty = true;
+        }
+    }
+
+    bool clockOutputFromMux() const { return _clockOutputSource == ClockOutputSource::Mux; }
+
+    void editClockOutputSource(int value, int shift) {
+        setClockOutputSource(ModelUtils::adjustedEnum(clockOutputSource(), value));
+    }
+
+    void printClockOutputSource(StringBuilder &str) const {
+        str(clockOutputSourceName(clockOutputSource()));
+    }
+
     // clockOutputMode
 
     ClockOutputMode clockOutputMode() const { return _clockOutputMode; }
@@ -343,6 +381,7 @@ private:
     bool _clockOutputSwing;
     uint8_t _clockOutputPulse;
     ClockOutputMode _clockOutputMode;
+    ClockOutputSource _clockOutputSource;
     bool _midiRx;
     bool _midiTx;
     bool _usbRx;

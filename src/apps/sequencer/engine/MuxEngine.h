@@ -77,6 +77,11 @@ public:
     // Transport stop ends it.
     void setManualFreeze(bool on) { _manualFreeze = on; }
     bool manualFreeze() const { return _manualFreeze; }
+
+    // CLK OUT / RST OUT levels when Clock Out Source is Mux (doc/MUX_CLOCK_OUTPUT_SPEC.md), written to the jacks by
+    // the engine: CLK OUT pulses on every mux pulse except while frozen, RST OUT on mux resets and transport start
+    bool clockOutput() const { return _clockOutputTicks > 0; }
+    bool resetOutput() const { return _resetOutputTicks > 0; }
     // true while the freeze sequence's current step is on and its probability roll succeeded, a Mux Freeze
     // route is above its threshold, or manual freeze is held (MuxSlave: while the freeze note is held, the
     // slave never rolls, or manual freeze is held)
@@ -132,6 +137,13 @@ private:
     int _routeClockValue = 0;
     bool _routeFreeze = false;
     volatile bool _manualFreeze = false;
+
+    // clock outputs: remaining high ticks
+    void tickOutputs(bool reset, bool pulse, bool frozen, uint32_t interval);
+    uint32_t _clockOutputTicks = 0;
+    uint32_t _resetOutputTicks = 0;
+    bool _startPending = false;
+    bool _pulse = false;
     Random _rng;
 
     // pulse clock for midi out (mux div 1), restarts on transport start and mux reset
