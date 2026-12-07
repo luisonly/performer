@@ -3,6 +3,8 @@
 #include "Engine.h"
 #include "MidiUtils.h"
 
+#include <cmath>
+
 // for allowing direct mapping
 static_assert(int(MidiPort::Midi) == int(Types::MidiPort::Midi), "invalid mapping");
 static_assert(int(MidiPort::UsbMidi) == int(Types::MidiPort::UsbMidi), "invalid mapping");
@@ -127,11 +129,20 @@ void RoutingEngine::updateSources() {
 }
 
 void RoutingEngine::updateSinks() {
+    // mux targets: the lowest numbered mux clock route wins, mux freeze routes are or-ed
+    int muxClock = 0;
+    bool muxFreeze = false;
+
     for (int routeIndex = 0; routeIndex < CONFIG_ROUTE_COUNT; ++routeIndex) {
         const auto &route = _routing.route(routeIndex);
         auto &routeState = _routeStates[routeIndex];
 
         bool routeChanged = route.target() != routeState.target || route.tracks() != routeState.tracks;
+
+        if (routeChanged) {
+            routeState.muxClockValue = 0;
+            routeState.muxFreezeHigh = false;
+        }
 
         if (routeChanged) {
             // disable previous routing
@@ -148,7 +159,14 @@ void RoutingEngine::updateSinks() {
         if (route.active()) {
             auto target = route.target();
             float value = route.min() + _sourceValues[routeIndex] * (route.max() - route.min());
-            if (Routing::isEngineTarget(target)) {
+            if (target == Routing::Target::MuxClock) {
+                int clockValue = muxClockValue(routeIndex, route);
+                if (muxClock == 0) {
+                    muxClock = clockValue;
+                }
+            } else if (target == Routing::Target::MuxFreeze) {
+                muxFreeze |= this->muxFreeze(routeIndex, route);
+            } else if (Routing::isEngineTarget(target)) {
                 writeEngineTarget(target, value);
             } else {
                 _routing.writeTarget(target, route.tracks(), value);
@@ -163,6 +181,51 @@ void RoutingEngine::updateSinks() {
             routeState.tracks = route.tracks();
         }
     }
+
+    _engine.muxEngine().setRouteOverrides(muxClock, muxFreeze);
+}
+
+int RoutingEngine::muxClockValue(int routeIndex, const Routing::Route &route) {
+    auto &routeState = _routeStates[routeIndex];
+
+    // linear in rate between slowest (min) and fastest (max), rounded to the nearest clock value
+    float minRate = Routing::muxClockRate(route.min());
+    float maxRate = Routing::muxClockRate(route.max());
+    float rate = minRate + _sourceValues[routeIndex] * (maxRate - minRate);
+
+    auto valueForRate = [] (float rate) {
+        rate = std::max(1.f, rate);
+        return clamp(int(std::round(MuxClockSequence::MaxValue / rate)), MuxClockSequence::MinValue, MuxClockSequence::MaxValue);
+    };
+
+    // keep the current value while it is still a valid rounding within the hysteresis band
+    float band = MuxClockHysteresis * std::abs(maxRate - minRate);
+    int current = routeState.muxClockValue;
+    if (current > 0 && valueForRate(rate + band) <= current && current <= valueForRate(rate - band)) {
+        return current;
+    }
+    routeState.muxClockValue = valueForRate(rate);
+    return routeState.muxClockValue;
+}
+
+bool RoutingEngine::muxFreeze(int routeIndex, const Routing::Route &route) {
+    auto &routeState = _routeStates[routeIndex];
+    float volts = sourceVolts(routeIndex, route);
+    float threshold = Routing::muxFreezeThreshold(route.min());
+    if (routeState.muxFreezeHigh) {
+        routeState.muxFreezeHigh = volts >= threshold - MuxFreezeHysteresis;
+    } else {
+        routeState.muxFreezeHigh = volts > threshold;
+    }
+    return routeState.muxFreezeHigh;
+}
+
+float RoutingEngine::sourceVolts(int routeIndex, const Routing::Route &route) const {
+    float value = _sourceValues[routeIndex];
+    if (Routing::isCvSource(route.source())) {
+        return Types::voltageRangeInfo(route.cvSource().range()).denormalize(value);
+    }
+    return value * 5.f;
 }
 
 void RoutingEngine::writeEngineTarget(Routing::Target target, float normalized) {

@@ -59,8 +59,18 @@ public:
     static constexpr float RemoteTimeout = 2.f;
     float remoteTimeout() const;
 
-    // current clock speed value in mux units (1/96 note)
+    // current clock speed value in mux units (1/96 note), from a Mux Clock route if there is one
     int clockValue() const;
+
+    // CV routing overrides (doc/GATE_FREEZE_SPEC.md, 6), set by the routing engine on every update:
+    // clockValue > 0 replaces the clock speed sequence's value, freeze forces freeze on.
+    // Not used in MuxSlave (the local mux section is bypassed).
+    void setRouteOverrides(int clockValue, bool freeze) {
+        _routeClockValue = clockValue;
+        _routeFreeze = freeze;
+    }
+    int routeClockValue() const { return _routeClockValue; }
+    bool routeFreeze() const { return _routeFreeze; }
     // true while the freeze sequence's current step is on and its probability roll succeeded
     // (MuxSlave: while the freeze note is held, the slave never rolls)
     bool frozen() const;
@@ -111,6 +121,9 @@ private:
     SequenceState _freezeState;
     // probability roll of the current freeze step, made once when the freeze sequence arrives on a step
     bool _freezeRollPassed = false;
+    // routing overrides
+    int _routeClockValue = 0;
+    bool _routeFreeze = false;
     Random _rng;
 
     // pulse clock for midi out (mux div 1), restarts on transport start and mux reset

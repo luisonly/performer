@@ -102,6 +102,10 @@ void MuxEngine::tickClockSequenceHeld(uint32_t tick) {
 }
 
 int MuxEngine::clockValue() const {
+    // a Mux Clock route overrides the clock speed sequence (which keeps running in the background)
+    if (_routeClockValue > 0) {
+        return _routeClockValue;
+    }
     const auto &sequence = clockSequence();
     int step = _clockState.step();
     // before the first step (or after pattern edits moved the range), use the first step
@@ -115,6 +119,10 @@ bool MuxEngine::frozen() const {
     if (remote()) {
         // the last freeze state received, applied while clock notes arrive
         return _remoteFrozen && !_remoteTimedOut;
+    }
+    // a Mux Freeze route above its threshold forces freeze, ignoring the freeze probability
+    if (_routeFreeze) {
+        return true;
     }
     int step = _freezeState.step();
     if (step < 0 || step >= CONFIG_STEP_COUNT) {

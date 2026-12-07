@@ -167,6 +167,97 @@ UNIT_TEST("MuxSection") {
         }
     }
 
+    CASE("mux routing targets: rate based slowest / fastest, threshold, ids, conflicts") {
+        Routing::Route route;
+        route.setTarget(Routing::Target::MuxClock);
+        expectFalse(Routing::isPerTrackTarget(Routing::Target::MuxClock));
+        expectEqual(Routing::muxClockValue(route.min()), 24);
+        expectEqual(Routing::muxClockValue(route.max()), 3);
+        FixedStringBuilder<32> str;
+        route.printMin(str);
+        expectEqual((const char *)str, "24 1/4");
+        str.reset();
+        route.printMax(str);
+        expectEqual((const char *)str, "3 1/32");
+
+        // every clock value survives the rate conversion
+        for (int v = 1; v <= 96; ++v) {
+            expectEqual(Routing::muxClockValue(Routing::muxClockNormalized(v)), v);
+        }
+        // linear in rate: the middle of 24 (rate 4) .. 3 (rate 32) is rate 18 -> 96 / 18 = 5.33 -> 5
+        expectEqual(Routing::muxClockValue((route.min() + route.max()) * 0.5f), 5);
+
+        // encoder steps through clock values, right = slower; shift jumps to musical values
+        route.editMin(1, false);
+        expectEqual(Routing::muxClockValue(route.min()), 25);
+        route.editMin(1, true);
+        expectEqual(Routing::muxClockValue(route.min()), 32);
+        route.editMax(-1, false);
+        expectEqual(Routing::muxClockValue(route.max()), 2);
+        // fastest slower than slowest pushes slowest along (min <= max in rate)
+        route.editMax(40, false);
+        expectEqual(Routing::muxClockValue(route.max()), 42);
+        expectEqual(Routing::muxClockValue(route.min()), 42);
+
+        route.setTarget(Routing::Target::MuxFreeze);
+        str.reset();
+        route.printMin(str);
+        expectEqual((const char *)str, "1.0V");
+        route.editMin(1, false);
+        expectTrue(std::abs(Routing::muxFreezeThreshold(route.min()) - 1.1f) < 0.001f);
+        route.editMin(10, true);
+        expectTrue(std::abs(Routing::muxFreezeThreshold(route.min()) - 5.0f) < 0.001f);
+        route.editMin(-100, false);
+        expectTrue(std::abs(Routing::muxFreezeThreshold(route.min()) - 0.0f) < 0.001f);
+        float max = route.max();
+        route.editMax(-5, false);
+        expectEqual(route.max(), max);
+        str.reset();
+        route.printMax(str);
+        expectEqual((const char *)str, "n/a");
+
+        // new serialized ids at the end, existing ids unchanged
+        expectEqual(int(Routing::targetSerialize(Routing::Target::MuxClock)), 41);
+        expectEqual(int(Routing::targetSerialize(Routing::Target::MuxFreeze)), 42);
+        expectEqual(int(Routing::targetSerialize(Routing::Target::CurveMax)), 40);
+
+        // round trip
+        {
+            Routing::Route a;
+            a.setTarget(Routing::Target::MuxClock);
+            a.setSource(Routing::Source::CvIn3);
+            a.cvSource().setRange(Types::VoltageRange::Unipolar5V);
+            a.editMin(1, false);
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+            a.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+            Routing::Route b;
+            b.read(reader);
+            expectTrue(b == a);
+            expectTrue(b.target() == Routing::Target::MuxClock);
+            expectEqual(Routing::muxClockValue(b.min()), 25);
+        }
+
+        // several mux routes are allowed, other global targets still conflict
+        auto &project = projectARef();
+        project.clear();
+        auto &routing = project.routing();
+        routing.route(0).setTarget(Routing::Target::MuxClock);
+        routing.route(1).setTarget(Routing::Target::MuxFreeze);
+        Routing::Route edited;
+        edited.setTarget(Routing::Target::MuxClock);
+        expectEqual(routing.checkRouteConflict(edited, routing.route(5)), -1);
+        edited.setTarget(Routing::Target::MuxFreeze);
+        expectEqual(routing.checkRouteConflict(edited, routing.route(5)), -1);
+        routing.route(2).setTarget(Routing::Target::Tempo);
+        edited.setTarget(Routing::Target::Tempo);
+        expectEqual(routing.checkRouteConflict(edited, routing.route(5)), 2);
+        project.clear();
+    }
+
     CASE("new project tracks follow the mux") {
         projectARef().clear();
         for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {

@@ -652,6 +652,256 @@ UNIT_TEST("MuxEngine") {
     }
 
     //----------------------------------------
+    // CV routing targets (doc/GATE_FREEZE_SPEC.md, 6)
+    //----------------------------------------
+
+    // route from CV In (cvIn 0-3) 0..5 V to a mux target
+    auto muxRoute = [] (Harness &h, int routeIndex, Routing::Target target, int cvIn) -> Routing::Route & {
+        auto &route = h.project().routing().route(routeIndex);
+        route.clear();
+        route.setTarget(target);
+        route.setSource(Routing::Source(int(Routing::Source::CvIn1) + cvIn));
+        route.cvSource().setRange(Types::VoltageRange::Unipolar5V);
+        return route;
+    };
+    auto setCv = [] (Harness &h, int cvIn, float volts) {
+        h.simulator->setAdc(cvIn, volts);
+        h.simulator->wait(20);
+    };
+    auto resetCv = [] (Harness &h) {
+        for (int i = 0; i < 4; ++i) h.simulator->setAdc(i, 0.f);
+        h.project().clear();
+        h.simulator->wait(20);
+    };
+
+    CASE("CV -> Mux Clock: sweep speeds up from 1/4 to 1/32, linear in rate") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        muxRoute(h, 0, Routing::Target::MuxClock, 0);
+
+        setCv(h, 0, 0.f);
+        expectEqual(h.engine().muxEngine().clockValue(), 24);
+        setCv(h, 0, 5.f);
+        expectEqual(h.engine().muxEngine().clockValue(), 3);
+        setCv(h, 0, 2.5f);
+        printf("cv in 1 at 2.5 V reads %.3f V, clock value %d\n", h.engine().cvInput().channel(0), h.engine().muxEngine().clockValue());
+        expectEqual(h.engine().muxEngine().clockValue(), 5);
+
+        int last = 1000;
+        bool monotonic = true;
+        for (int i = 0; i <= 50; ++i) {
+            setCv(h, 0, i * 0.1f);
+            int value = h.engine().muxEngine().clockValue();
+            if (value > last) monotonic = false;
+            last = value;
+        }
+        expectTrue(monotonic);
+        expectEqual(last, 3);
+
+        // the tracks follow the cv rate: 1/32 = 24 ticks
+        GateRecorder r { 0 };
+        h.run(400, [&] (uint32_t tick) { r.observe(h, tick); });
+        expectTrue(r.rises.size() >= 10);
+        for (auto i : intervals(r.rises)) expectEqual(i, 24u);
+
+        resetCv(h);
+    }
+
+    CASE("CV -> Mux Clock: a steady CV on the edge between two values does not flicker") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        muxRoute(h, 0, Routing::Target::MuxClock, 0);
+
+        // rate 17.45 = clock value 5.5, the rounding edge between 5 and 6 (+-3 mV noise)
+        float edge = 5.f * (96.f / 5.5f - 4.f) / 28.f;
+        setCv(h, 0, edge);
+        int first = h.engine().muxEngine().clockValue();
+        expectTrue(first == 5 || first == 6);
+        int changes = 0;
+        for (int i = 0; i < 200; ++i) {
+            h.simulator->setAdc(0, edge + ((i % 2) ? 0.003f : -0.003f));
+            h.simulator->wait(2);
+            if (h.engine().muxEngine().clockValue() != first) ++changes;
+        }
+        expectEqual(changes, 0);
+        // a real move gets through
+        setCv(h, 0, edge + 0.3f);
+        expectEqual(h.engine().muxEngine().clockValue(), 5);
+        setCv(h, 0, edge - 0.3f);
+        expectEqual(h.engine().muxEngine().clockValue(), 6);
+
+        resetCv(h);
+    }
+
+    CASE("CV -> Mux Clock: deleting the route returns to the clock speed sequence, in phase") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setDivisor(48);
+        clock.setLastStep(1);
+        clock.setStep(0, 6);
+        clock.setStep(1, 12);
+        muxRoute(h, 0, Routing::Target::MuxClock, 0);
+        setCv(h, 0, 5.f);
+
+        std::vector<std::pair<uint32_t, int>> samples;
+        h.run(1000, [&] (uint32_t tick) {
+            if (tick == 300 || tick == 650 || tick == 800) {
+                samples.push_back({ tick, h.engine().muxEngine().clockValue() });
+            }
+            if (tick == 500) {
+                h.project().routing().route(0).clear();
+            }
+        });
+        expectEqual(samples.size(), size_t(3));
+        if (samples.size() == 3) {
+            expectEqual(samples[0].second, 3);     // routed
+            expectEqual(samples[1].second, 12);    // tick 650: clock speed step 1 (576 - 767)
+            expectEqual(samples[2].second, 6);     // tick 800: step 0 again
+        }
+
+        resetCv(h);
+    }
+
+    CASE("CV -> Mux Clock: the lowest numbered route wins") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        muxRoute(h, 3, Routing::Target::MuxClock, 0);
+        muxRoute(h, 5, Routing::Target::MuxClock, 1);
+        setCv(h, 0, 0.f);
+        setCv(h, 1, 5.f);
+        expectEqual(h.engine().muxEngine().clockValue(), 24);
+        h.project().routing().route(3).clear();
+        h.simulator->wait(20);
+        expectEqual(h.engine().muxEngine().clockValue(), 3);
+
+        resetCv(h);
+    }
+
+    CASE("CV -> Mux Freeze: freezes exactly while high, freeze note goes out, tracks hold, freeze mux clk holds") {
+        Harness &h = midiHarness();
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setDivisor(12);
+        clock.setLastStep(15);
+        clock.setFreezeMuxClk(true);
+        muxRoute(h, 0, Routing::Target::MuxFreeze, 1);
+        setCv(h, 1, 0.f);
+        h.midi.events.clear();
+
+        std::vector<uint32_t> rises, falls;
+        bool last = false;
+        int trackStepAt250 = -1, trackStepAt390 = -1, clockStepAt250 = -1, clockStepAt390 = -1;
+        h.run(600, [&] (uint32_t tick) {
+            if (tick == 200) h.simulator->setAdc(1, 3.f);
+            if (tick == 400) h.simulator->setAdc(1, 0.f);
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !last) rises.push_back(tick);
+            if (!frozen && last) falls.push_back(tick);
+            last = frozen;
+            if (tick == 250) {
+                trackStepAt250 = h.trackEngine(0).as<NoteTrackEngine>().currentStep();
+                clockStepAt250 = h.engine().muxEngine().clockStep();
+            }
+            if (tick == 390) {
+                trackStepAt390 = h.trackEngine(0).as<NoteTrackEngine>().currentStep();
+                clockStepAt390 = h.engine().muxEngine().clockStep();
+            }
+        });
+
+        expectEqual(rises.size(), size_t(1));
+        expectEqual(falls.size(), size_t(1));
+        if (rises.size() == 1 && falls.size() == 1) {
+            expectTrue(rises[0] >= 200 && rises[0] <= 203);
+            expectTrue(falls[0] >= 400 && falls[0] <= 403);
+            auto ons = h.midi.ticks(true, FreezeNote);
+            auto offs = h.midi.ticks(false, FreezeNote);
+            expectEqual(ons.size(), size_t(1));
+            expectEqual(offs.size(), size_t(1));
+            if (ons.size() == 1 && offs.size() == 1) {
+                expectEqual(ons[0], rises[0]);
+                expectEqual(offs[0], falls[0]);
+            }
+        }
+        expectTrue(trackStepAt250 >= 0);
+        expectEqual(trackStepAt390, trackStepAt250);
+        expectEqual(clockStepAt390, clockStepAt250);
+
+        resetCv(h);
+    }
+
+    CASE("CV -> Mux Freeze: adds to the freeze sequence, ignores a lost probability roll, threshold hysteresis") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setStep(2, true); // 1/16 steps: frozen 96 - 143
+        auto &route = muxRoute(h, 0, Routing::Target::MuxFreeze, 1);
+        setCv(h, 1, 0.f);
+
+        std::vector<bool> samples;
+        h.run(400, [&] (uint32_t tick) {
+            if (tick == 300) h.simulator->setAdc(1, 2.f);
+            if (tick == 100 || tick == 200 || tick == 350) samples.push_back(h.engine().muxEngine().frozen());
+        });
+        expectEqual(samples.size(), size_t(3));
+        if (samples.size() == 3) {
+            expectTrue(samples[0]);   // freeze sequence
+            expectFalse(samples[1]);  // neither
+            expectTrue(samples[2]);   // cv
+        }
+
+        // a freeze step that loses its roll most of the time: the cv still freezes on every tick
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+            freeze.setStep(s, true);
+            freeze.setProbability(s, 0);
+        }
+        setCv(h, 1, 2.f);
+        int notFrozen = 0;
+        h.run(800, [&] (uint32_t) { if (!h.engine().muxEngine().frozen()) ++notFrozen; });
+        expectEqual(notFrozen, 0);
+        freeze.clearSteps();
+
+        // threshold 1.0 V, off again below 0.9 V
+        expectTrue(std::abs(Routing::muxFreezeThreshold(route.min()) - 1.f) < 0.001f);
+        setCv(h, 1, 0.8f);
+        expectFalse(h.engine().muxEngine().routeFreeze());
+        setCv(h, 1, 1.1f);
+        expectTrue(h.engine().muxEngine().routeFreeze());
+        setCv(h, 1, 0.95f);
+        expectTrue(h.engine().muxEngine().routeFreeze());
+        setCv(h, 1, 0.8f);
+        expectFalse(h.engine().muxEngine().routeFreeze());
+
+        // several freeze routes: frozen while any is above its threshold
+        muxRoute(h, 4, Routing::Target::MuxFreeze, 2);
+        setCv(h, 2, 3.f);
+        expectTrue(h.engine().muxEngine().frozen());
+        setCv(h, 2, 0.f);
+        expectFalse(h.engine().muxEngine().frozen());
+
+        resetCv(h);
+    }
+
+    CASE("CV mux routes do nothing in MuxSlave") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        muxRoute(h, 0, Routing::Target::MuxFreeze, 1);
+        muxRoute(h, 1, Routing::Target::MuxClock, 0);
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        setCv(h, 1, 3.f);
+        setCv(h, 0, 5.f);
+        expectFalse(h.engine().muxEngine().frozen());
+        expectTrue(h.engine().muxEngine().interval(1) != 3u * 8u);
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        resetCv(h);
+    }
+
+    //----------------------------------------
     // Mux MIDI sync: sending (doc/MUX_MIDI_SYNC_SPEC.md, 2 and 3)
     //----------------------------------------
 

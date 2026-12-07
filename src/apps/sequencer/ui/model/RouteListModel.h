@@ -68,8 +68,13 @@ private:
     const char *itemName(Item item) const {
         switch (item) {
         case Target:        return "Target";
-        case Min:           return "Min";
-        case Max:           return "Max";
+        case Min:
+            switch (_route.target()) {
+            case Routing::Target::MuxClock:     return "Slowest";
+            case Routing::Target::MuxFreeze:    return "Threshold";
+            default:                            return "Min";
+            }
+        case Max:           return _route.target() == Routing::Target::MuxClock ? "Fastest" : "Max";
         case Tracks:        return "Tracks";
         case Source:        return "Source";
         // case CvRange:

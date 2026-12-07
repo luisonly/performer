@@ -111,6 +111,12 @@ void MuxSequenceEditPage::draw(Canvas &canvas) {
         if (_stepSelection.count() > 1) {
             str("*");
         }
+    } else if (_kind == Kind::Clock && _engine.muxEngine().routeClockValue() > 0 && !_engine.muxEngine().remote()) {
+        // a Mux Clock route drives the rate
+        str("CV ");
+        MuxClockSequence::printValue(str, _engine.muxEngine().routeClockValue());
+    } else if (_kind == Kind::Freeze && _engine.muxEngine().routeFreeze() && !_engine.muxEngine().remote()) {
+        str("CV FREEZE");
     } else if (_engine.muxEngine().pattern() != editPattern()) {
         str("EDIT P%d", editPattern() + 1);
     }

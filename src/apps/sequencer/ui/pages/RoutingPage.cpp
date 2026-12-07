@@ -44,7 +44,13 @@ void RoutingPage::draw(Canvas &canvas) {
 
     WindowPainter::clear(canvas);
     WindowPainter::drawHeader(canvas, _model, _engine, "ROUTING");
-    WindowPainter::drawActiveFunction(canvas, FixedStringBuilder<16>("ROUTE %d", _routeIndex + 1));
+    // several mux clock routes: only the lowest numbered one is used
+    int muxClockWinner = _editRoute.target() == Routing::Target::MuxClock ? lowerMuxClockRoute() : -1;
+    if (muxClockWinner >= 0) {
+        WindowPainter::drawActiveFunction(canvas, FixedStringBuilder<16>("ROUTE %d UNUSED", _routeIndex + 1));
+    } else {
+        WindowPainter::drawActiveFunction(canvas, FixedStringBuilder<16>("ROUTE %d", _routeIndex + 1));
+    }
     WindowPainter::drawFooter(canvas, functionNames, pageKeyState(), highlightLearn ? int(Function::Learn) : -1);
 
     ListPage::draw(canvas);
@@ -94,7 +100,12 @@ void RoutingPage::keyPress(KeyPressEvent &event) {
                 } else {
                     *_route = _editRoute;
                     setEdit(false);
-                    showMessage("ROUTE CHANGED");
+                    int winner = _editRoute.target() == Routing::Target::MuxClock ? lowerMuxClockRoute() : -1;
+                    if (winner >= 0) {
+                        showMessage(FixedStringBuilder<64>("ROUTE CHANGED, ROUTE %d USED FOR MUX CLOCK", winner + 1));
+                    } else {
+                        showMessage("ROUTE CHANGED");
+                    }
                 }
             }
             break;
@@ -143,6 +154,15 @@ void RoutingPage::drawCell(Canvas &canvas, int row, int column, int x, int y, in
     } else {
         ListPage::drawCell(canvas, row, column, x, y, w, h);
     }
+}
+
+int RoutingPage::lowerMuxClockRoute() const {
+    for (int i = 0; i < _routeIndex; ++i) {
+        if (_project.routing().route(i).target() == Routing::Target::MuxClock) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 void RoutingPage::selectRoute(int routeIndex) {

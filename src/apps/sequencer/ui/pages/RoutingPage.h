@@ -28,6 +28,8 @@ private:
     virtual void drawCell(Canvas &canvas, int row, int column, int x, int y, int w, int h) override;
 
     void selectRoute(int routeIndex);
+    // lowest numbered mux clock route below the shown route (it wins over the shown one), -1 if none
+    int lowerMuxClockRoute() const;
     void assignMidiLearn(const MidiLearn::Result &result);
 
     void functionShortcuts(KeyPressEvent event);

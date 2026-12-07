@@ -2,6 +2,7 @@
 
 #include "Project.h"
 #include "ProjectVersion.h"
+#include "MuxSection.h"
 
 #include <cmath>
 
@@ -163,6 +164,11 @@ int Routing::checkRouteConflict(const Route &editedRoute, const Route &existingR
             (route.target() == Target::Record && editedRoute.target() == Target::RecordToggle) ||
             (route.target() == Target::RecordToggle && editedRoute.target() == Target::Record)) {
             return i;
+        }
+        // several routes may target the mux section: the lowest numbered mux clock route wins,
+        // mux freeze routes are combined (frozen while any is above its threshold)
+        if (isMuxTarget(editedRoute.target())) {
+            continue;
         }
         // reject routes with same target
         if (route.target() == editedRoute.target()) {
@@ -347,6 +353,10 @@ static const TargetInfo targetInfos[int(Routing::Target::Last)] = {
     [int(Routing::Target::LowOctaveRange)]                  = {-10,     10,     -1,     1,      1       },
     [int(Routing::Target::HighOctaveRange)]                 = {-10,     10,     -1,     1,      1       },
     [int(Routing::Target::LengthModifier)]                  = { -8,     8,      -8,     8,      8       },
+    // Mux targets: clock as rate (pulses per whole note, 96 / clock value), defaults slowest 24 (1/4), fastest 3 (1/32);
+    // freeze threshold in 0.1 V, default 1.0 V
+    [int(Routing::Target::MuxClock)]                        = { 1,      96,     4,      32,     1       },
+    [int(Routing::Target::MuxFreeze)]                       = { 0,      50,     10,     50,     10      },
 };
 
 float Routing::normalizeTargetValue(Routing::Target target, float value) {
@@ -367,6 +377,34 @@ std::pair<float, float> Routing::normalizedDefaultRange(Target target) {
 float Routing::targetValueStep(Routing::Target target, bool shift) {
     const auto &info = targetInfos[int(target)];
     return 1.f / (info.max - info.min) * (shift ? info.shiftStep : 1);
+}
+
+float Routing::adjustedTargetValue(Target target, float normalized, int value, bool shift) {
+    if (target == Target::MuxClock) {
+        // step through clock values (shift: values with a musical name), turning right selects a slower value
+        MuxClockSequence clock;
+        clock.setStep(0, muxClockValue(normalized));
+        clock.editStep(0, value, shift);
+        return muxClockNormalized(clock.step(0));
+    }
+    return normalized + value * targetValueStep(target, shift);
+}
+
+float Routing::muxClockRate(float normalized) {
+    return denormalizeTargetValue(Target::MuxClock, normalized);
+}
+
+int Routing::muxClockValue(float normalized) {
+    float rate = std::max(1.f, muxClockRate(normalized));
+    return clamp(int(std::round(MuxClockSequence::MaxValue / rate)), MuxClockSequence::MinValue, MuxClockSequence::MaxValue);
+}
+
+float Routing::muxClockNormalized(int clockValue) {
+    return normalizeTargetValue(Target::MuxClock, float(MuxClockSequence::MaxValue) / clamp(clockValue, MuxClockSequence::MinValue, MuxClockSequence::MaxValue));
+}
+
+float Routing::muxFreezeThreshold(float normalized) {
+    return denormalizeTargetValue(Target::MuxFreeze, normalized) * 0.1f;
 }
 
 void Routing::printTargetValue(Routing::Target target, float normalized, StringBuilder &str) {
@@ -432,6 +470,12 @@ void Routing::printTargetValue(Routing::Target target, float normalized, StringB
         break;
     case Target::RootNote:
         Types::printNote(str, intValue);
+        break;
+    case Target::MuxClock:
+        MuxClockSequence::printValue(str, muxClockValue(normalized));
+        break;
+    case Target::MuxFreeze:
+        str("%.1fV", muxFreezeThreshold(normalized));
         break;
     default:
         str("%d", intValue);

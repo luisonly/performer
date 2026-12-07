@@ -86,6 +86,12 @@ public:
         LengthModifier,
         SequenceLast = LengthModifier,
 
+        // Mux section targets (doc/GATE_FREEZE_SPEC.md, 6), global
+        MuxFirst,
+        MuxClock = MuxFirst,
+        MuxFreeze,
+        MuxLast = MuxFreeze,
+
         Last,
     };
 
@@ -139,6 +145,8 @@ public:
         case Target::HighOctaveRange:           return "H Oct Range";
 
         case Target::LengthModifier:            return "Length Mod";
+        case Target::MuxClock:                  return "Mux Clock";
+        case Target::MuxFreeze:                 return "Mux Freeze";
 
         case Target::Last:                      break;
         }
@@ -193,6 +201,8 @@ public:
         case Target::CurrentRecordStep:         return 38;    
         case Target::CurveMin:                  return 39;
         case Target::CurveMax:                  return 40;
+        case Target::MuxClock:                  return 41;
+        case Target::MuxFreeze:                 return 42;
 
         case Target::Last:                      break;
         }
@@ -218,6 +228,17 @@ public:
     static bool isSequenceTarget(Target target) {
         return target >= Target::SequenceFirst && target <= Target::SequenceLast;
     }
+
+    static bool isMuxTarget(Target target) {
+        return target >= Target::MuxFirst && target <= Target::MuxLast;
+    }
+
+    // Mux Clock: Min / Max (Slowest / Fastest) are stored as a normalized rate (pulses per whole note
+    // = 96 / clock value), so a CV maps linearly to rate. Mux Freeze: Min is the threshold (0.0 - 5.0 V).
+    static float muxClockRate(float normalized);
+    static int muxClockValue(float normalized);
+    static float muxClockNormalized(int clockValue);
+    static float muxFreezeThreshold(float normalized);
 
     static bool isPerTrackTarget(Target target) {
         return isPlayStateTarget(target) || isTrackTarget(target) || isSequenceTarget(target);
@@ -473,7 +494,7 @@ public:
         }
 
         void editMin(int value, bool shift) {
-            setMin(min() + value * targetValueStep(_target, shift));
+            setMin(adjustedTargetValue(_target, min(), value, shift));
         }
 
         void printMin(StringBuilder &str) const {
@@ -491,10 +512,17 @@ public:
         }
 
         void editMax(int value, bool shift) {
-            setMax(max() + value * targetValueStep(_target, shift));
+            // mux freeze has a threshold (min) only
+            if (_target != Target::MuxFreeze) {
+                setMax(adjustedTargetValue(_target, max(), value, shift));
+            }
         }
 
         void printMax(StringBuilder &str) const {
+            if (_target == Target::MuxFreeze) {
+                str("n/a");
+                return;
+            }
             Routing::printTargetValue(_target, _max, str);
         }
 
@@ -593,6 +621,7 @@ private:
     static float denormalizeTargetValue(Target target, float normalized);
     static std::pair<float, float> normalizedDefaultRange(Target target);
     static float targetValueStep(Target target, bool shift);
+    static float adjustedTargetValue(Target target, float normalized, int value, bool shift);
     static void printTargetValue(Target target, float normalized, StringBuilder &str);
 
     Project &_project;
