@@ -888,7 +888,7 @@ void Engine::receiveMidi(MidiPort port, uint8_t cable, const MidiMessage &messag
         return;
     }
 
-    // mux slave: control notes drive the mux following tracks, consumed before anything else sees them
+    // mux section: octa freeze CC 48 and the mux slave control notes, consumed before anything else sees them
     if (_muxEngine.receiveMidi(port, message)) {
         return;
     }

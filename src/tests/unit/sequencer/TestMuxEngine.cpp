@@ -1603,6 +1603,160 @@ UNIT_TEST("MuxEngine") {
     }
 
     //----------------------------------------
+    // Octa freeze (doc/OCTA_FREEZE_SPEC.md): CC 48 in / out
+    //----------------------------------------
+
+    constexpr int OctaChannel = 10; // channel 11
+    auto octaCC = [] (Harness &h, int value, int channel = 10, int port = 0) {
+        h.simulator->sendMidi(port, MidiMessage::makeControlChange(channel, 48, value));
+    };
+
+    CASE("octa freeze in: threshold 64 on ch 11, 100 on / 30 off / 64 on / 63 off, freeze note out") {
+        Harness &h = midiHarness();
+        h.project().muxSection().midi().setOctaInEnabled(true);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+
+        std::vector<std::pair<uint32_t, bool>> samples;
+        int stepAt120 = -1, stepAt190 = -1;
+        h.run(500, [&] (uint32_t tick) {
+            if (tick == 100) octaCC(h, 100);
+            if (tick == 200) octaCC(h, 30);
+            if (tick == 300) octaCC(h, 64);
+            if (tick == 400) octaCC(h, 63);
+            for (uint32_t t : { 150u, 250u, 350u, 450u }) if (tick == t) samples.push_back({ t, h.engine().muxEngine().frozen() });
+            if (tick == 120) stepAt120 = h.trackEngine(0).as<NoteTrackEngine>().currentStep();
+            if (tick == 190) stepAt190 = h.trackEngine(0).as<NoteTrackEngine>().currentStep();
+        });
+        expectEqual(samples.size(), size_t(4));
+        if (samples.size() == 4) {
+            expectTrue(samples[0].second);
+            expectFalse(samples[1].second);
+            expectTrue(samples[2].second);
+            expectFalse(samples[3].second);
+        }
+        // tracks hold, freeze note goes out on each edge
+        expectEqual(stepAt190, stepAt120);
+        expectEqual(h.midi.ticks(true, FreezeNote).size(), size_t(2));
+        expectEqual(h.midi.ticks(false, FreezeNote).size(), size_t(2));
+    }
+
+    CASE("octa freeze in: other channel / port, Octa In off, stopped: no freeze; stop and off clear it") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &midi = h.project().muxSection().midi();
+
+        // Octa In off
+        bool frozenSeen = false;
+        h.run(200, [&] (uint32_t tick) {
+            if (tick == 50) octaCC(h, 127);
+            if (tick > 60 && h.engine().muxEngine().frozen()) frozenSeen = true;
+        });
+        expectFalse(frozenSeen);
+
+        midi.setOctaInEnabled(true);
+        // wrong channel, USB port while listening on MIDI
+        h.run(200, [&] (uint32_t tick) {
+            if (tick == 50) octaCC(h, 127, OctaChannel + 1);
+            if (tick == 60) octaCC(h, 127, OctaChannel, 1);
+            if (tick > 70 && h.engine().muxEngine().frozen()) frozenSeen = true;
+        });
+        expectFalse(frozenSeen);
+
+        // stopped: ignored, the next start is not frozen
+        octaCC(h, 127);
+        h.simulator->wait(20);
+        h.run(100, [&] (uint32_t) { if (h.engine().muxEngine().frozen()) frozenSeen = true; });
+        expectFalse(frozenSeen);
+
+        // stop clears it (run() stops at its end), the next start is not frozen
+        bool frozenBeforeStop = false;
+        h.run(100, [&] (uint32_t tick) {
+            if (tick == 20) octaCC(h, 127);
+            if (tick == 90) frozenBeforeStop = h.engine().muxEngine().frozen();
+        });
+        expectTrue(frozenBeforeStop);
+        expectFalse(h.engine().muxEngine().octaFreezeIn());
+        h.run(100, [&] (uint32_t) { if (h.engine().muxEngine().frozen()) frozenSeen = true; });
+        expectFalse(frozenSeen);
+
+        // switching Octa In off clears it; on again does not bring it back
+        bool frozenAfterOff = true;
+        h.run(200, [&] (uint32_t tick) {
+            if (tick == 20) octaCC(h, 127);
+            if (tick == 80) midi.setOctaInEnabled(false);
+            if (tick == 120) midi.setOctaInEnabled(true);
+            if (tick == 150) frozenAfterOff = h.engine().muxEngine().frozen();
+        });
+        expectFalse(frozenAfterOff);
+        midi.setOctaInEnabled(false);
+    }
+
+    CASE("octa freeze in on a frozen freeze sequencer step: stays on until both released") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().muxSection().midi().setOctaInEnabled(true);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(48);
+        freeze.setLastStep(3);
+        freeze.setStep(1, true); // frozen 192 - 383
+        h.simulator->wait(10);
+
+        std::vector<uint32_t> rises, falls;
+        bool last = false;
+        h.run(600, [&] (uint32_t tick) {
+            if (tick == 100) octaCC(h, 127);
+            if (tick == 250) octaCC(h, 0);    // released inside the frozen step: still frozen until 384
+            if (tick == 450) octaCC(h, 127);
+            if (tick == 500) octaCC(h, 0);
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !last) rises.push_back(tick);
+            if (!frozen && last) falls.push_back(tick);
+            last = frozen;
+        });
+        expectEqual(rises.size(), size_t(2));
+        expectEqual(falls.size(), size_t(2));
+        if (falls.size() == 2) {
+            expectEqual(falls[0], 384u);
+            expectTrue(falls[1] >= 500 && falls[1] <= 503);
+        }
+        h.project().muxSection().midi().setOctaInEnabled(false);
+    }
+
+    CASE("octa freeze in on a MuxSlave unit forces freeze on top of the received notes") {
+        Harness &h = midiHarness();
+        h.run(600, [] (uint32_t) {});
+        auto feed = h.midi.events;
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.project().muxSection().midi().setOctaInEnabled(true);
+        h.simulator->wait(10);
+        std::vector<uint32_t> rises, falls;
+        bool last = false;
+        int stepAt250 = -1, stepAt390 = -1;
+        h.runSlave(feed, 600, [&] (uint32_t tick) {
+            if (tick == 200) octaCC(h, 100);
+            if (tick == 400) octaCC(h, 10);
+            bool frozen = h.engine().muxEngine().frozen();
+            if (frozen && !last) rises.push_back(tick);
+            if (!frozen && last) falls.push_back(tick);
+            last = frozen;
+            int step = h.trackEngine(0).as<NoteTrackEngine>().currentStep();
+            if (tick == 250) stepAt250 = step;
+            if (tick == 390) stepAt390 = step;
+        });
+        expectEqual(rises.size(), size_t(1));
+        expectEqual(falls.size(), size_t(1));
+        expectEqual(stepAt390, stepAt250);
+
+        h.project().muxSection().midi().setOctaInEnabled(false);
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    //----------------------------------------
     // Mux MIDI sync: sending (doc/MUX_MIDI_SYNC_SPEC.md, 2 and 3)
     //----------------------------------------
 

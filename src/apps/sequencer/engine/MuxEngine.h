@@ -78,6 +78,11 @@ public:
     void setManualFreeze(bool on) { _manualFreeze = on; }
     bool manualFreeze() const { return _manualFreeze; }
 
+    // octa freeze in (doc/OCTA_FREEZE_SPEC.md): last CC 48 >= threshold, while Octa In is on.
+    // Forces freeze on top of every other source, also in MuxSlave. CC 48 received while stopped is ignored,
+    // transport stop and switching Octa In off clear it.
+    bool octaFreezeIn() const;
+
     // CLK OUT / RST OUT levels when Clock Out Source is Mux (doc/MUX_CLOCK_OUTPUT_SPEC.md), written to the jacks by
     // the engine: CLK OUT pulses on every mux pulse except while frozen, RST OUT on mux resets and transport start
     bool clockOutput() const { return _clockOutputTicks > 0; }
@@ -137,6 +142,12 @@ private:
     int _routeClockValue = 0;
     bool _routeFreeze = false;
     volatile bool _manualFreeze = false;
+
+    // octa freeze in state, and time (s) incoming CC 48 is ignored after sending one (feedback loop protection)
+    bool receiveOcta(MidiPort port, const MidiMessage &message);
+    bool _octaFrozen = false;
+    float _octaIgnoreTime = 0.f;
+    static constexpr float OctaIgnoreTime = 0.05f;
 
     // clock outputs: remaining high ticks
     void tickOutputs(bool reset, bool pulse, bool frozen, uint32_t interval);

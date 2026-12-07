@@ -20,6 +20,7 @@ void MuxEngine::reset() {
     _lastFrozen = false;
     allNotesOff();
     resetRemote();
+    _octaFrozen = false;
     // transport start: RST OUT pulses on the first tick
     _startPending = true;
     _clockOutputTicks = 0;
@@ -28,6 +29,7 @@ void MuxEngine::reset() {
 
 void MuxEngine::stop() {
     _manualFreeze = false;
+    _octaFrozen = false;
     allNotesOff();
     _lastFrozen = false;
     _startPending = false;
@@ -134,11 +136,12 @@ int MuxEngine::clockValue() const {
 
 bool MuxEngine::frozen() const {
     if (remote()) {
-        // the last freeze state received, applied while clock notes arrive; manual freeze on top
-        return (_remoteFrozen && !_remoteTimedOut) || _manualFreeze;
+        // the last freeze state received, applied while clock notes arrive; manual and octa freeze on top
+        return (_remoteFrozen && !_remoteTimedOut) || _manualFreeze || octaFreezeIn();
     }
-    // a Mux Freeze route above its threshold or manual freeze forces freeze, ignoring the freeze probability
-    if (_routeFreeze || _manualFreeze) {
+    // a Mux Freeze route above its threshold, manual freeze or octa freeze in forces freeze, ignoring the freeze
+    // probability
+    if (_routeFreeze || _manualFreeze || octaFreezeIn()) {
         return true;
     }
     int step = _freezeState.step();
@@ -278,7 +281,34 @@ void MuxEngine::send(uint8_t ports, const MidiMessage &message) {
 // MuxSlave
 //----------------------------------------
 
+bool MuxEngine::octaFreezeIn() const {
+    return _octaFrozen && _model.project().muxSection().midi().octaInEnabled();
+}
+
+// octa freeze in: CC 48 on the octa in port and channel, consumed (also while stopped or ignored), so routes,
+// tracks and recording never see it
+bool MuxEngine::receiveOcta(MidiPort port, const MidiMessage &message) {
+    const auto &midi = _model.project().muxSection().midi();
+    if (!midi.octaInEnabled() || !message.isControlChange() || message.controlNumber() != MuxMidiConfig::OctaCC) {
+        return false;
+    }
+    if (port == MidiPort::CvGate || !MuxMidiConfig::portMatches(midi.octaInPort(), port == MidiPort::UsbMidi)) {
+        return false;
+    }
+    if (message.channel() != midi.octaInChannel()) {
+        return false;
+    }
+    // stopped: ignored (stop clears the state); just sent one: possibly our own CC coming back
+    if (_engine.state().running() && _octaIgnoreTime <= 0.f) {
+        _octaFrozen = message.controlValue() >= midi.octaThreshold();
+    }
+    return true;
+}
+
 bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
+    if (receiveOcta(port, message)) {
+        return true;
+    }
     if (!remote() || !(message.isNoteOn() || message.isNoteOff())) {
         return false;
     }
@@ -351,6 +381,12 @@ bool MuxEngine::tickRemote(uint32_t tick) {
 }
 
 void MuxEngine::update(float dt) {
+    // octa freeze in switched off: the state is cleared
+    if (!_model.project().muxSection().midi().octaInEnabled()) {
+        _octaFrozen = false;
+    }
+    _octaIgnoreTime = std::max(0.f, _octaIgnoreTime - dt);
+
     if (!remote()) {
         if (!_remoteTimedOut || _remoteFrozen) {
             // left MuxSlave mode: drop the remote state
