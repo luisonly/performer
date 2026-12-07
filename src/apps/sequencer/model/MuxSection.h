@@ -160,6 +160,13 @@ public:
 
     void editStep(int index, int value, bool shift);
 
+    // freezeMuxClk (doc/GATE_FREEZE_SPEC.md, 5): while the mux section is frozen, the clock speed
+    // sequence holds its position (its own step timing keeps running)
+    bool freezeMuxClk() const { return _freezeMuxClk; }
+    void setFreezeMuxClk(bool freezeMuxClk) { _freezeMuxClk = freezeMuxClk; }
+    void editFreezeMuxClk(int value, bool shift) { setFreezeMuxClk(value > 0); }
+    void printFreezeMuxClk(StringBuilder &str) const { str(_freezeMuxClk ? "On" : "Off"); }
+
     void clear();
     void clearSteps();
 
@@ -168,6 +175,7 @@ public:
 
 private:
     std::array<uint8_t, CONFIG_STEP_COUNT> _steps;
+    bool _freezeMuxClk = false;
 };
 
 class MuxFreezeSequence : public MuxSequence {

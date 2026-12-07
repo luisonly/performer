@@ -12,7 +12,7 @@
 // - Freeze: tapping a step button toggles it on/off (on release); holding steps and turning the encoder
 //   sets their probability instead (doc/GATE_FREEZE_SPEC.md, 2), shift + steps selects steps to edit together
 // Both: 64 steps in sections of 16 (left/right), playing step shown, settings via quick edit (page + steps 9-13);
-// clock speed page: page + step 14 edits the mux section's reset measure (per project).
+// clock speed page: page + step 14 edits the mux section's reset measure (per project), page + step 15 freeze mux clk.
 // Edits the mux sequences of the selected (edit) pattern; the mux section plays track 1's pattern.
 class MuxSequenceEditPage : public BasePage {
 public:

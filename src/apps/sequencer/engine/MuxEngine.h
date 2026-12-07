@@ -88,6 +88,8 @@ private:
     // returns true if the sequence arrived on a step on this tick
     template<typename Sequence>
     bool tickSequence(SequenceState &state, const Sequence &sequence, uint32_t tick);
+    // clock speed sequence with freeze mux clk on: steps one at a time and holds its position while frozen
+    void tickClockSequenceHeld(uint32_t tick);
 
     // mux midi out
     bool sendEnabled() const;

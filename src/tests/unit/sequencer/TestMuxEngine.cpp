@@ -520,6 +520,138 @@ UNIT_TEST("MuxEngine") {
     }
 
     //----------------------------------------
+    // Freeze Mux Clk (doc/GATE_FREEZE_SPEC.md, 5)
+    //----------------------------------------
+
+    // (tick, clock speed step) whenever the clock speed sequence's step changes or is restarted
+    struct ClockTrace {
+        int last = -2;
+        std::vector<std::pair<uint32_t, int>> changes;
+        void observe(Harness &h, uint32_t tick) {
+            int step = h.engine().muxEngine().clockStep();
+            if (step != last) {
+                changes.push_back({ tick, step });
+            }
+            last = step;
+        }
+    };
+
+    CASE("freeze mux clk: off keeps stepping during freeze, on holds the step and resumes at its next boundary") {
+        for (bool on : { false, true }) {
+            Harness &h = harness();
+            h.project().clear();
+            h.setupNoteTracks();
+            // clock speed: 1/4 steps alternating 6 / 12
+            auto &clock = h.project().muxSection().clockSequence(0);
+            clock.setDivisor(48);
+            clock.setLastStep(1);
+            clock.setStep(0, 6);
+            clock.setStep(1, 12);
+            clock.setFreezeMuxClk(on);
+            // freeze: 1/4 steps, frozen on steps 1 and 2 (ticks 192 - 575)
+            auto &freeze = h.project().muxSection().freezeSequence(0);
+            freeze.setDivisor(48);
+            freeze.setLastStep(3);
+            freeze.setStep(1, true);
+            freeze.setStep(2, true);
+            h.simulator->wait(10);
+
+            ClockTrace trace;
+            std::vector<int> values;
+            h.run(1000, [&] (uint32_t tick) {
+                trace.observe(h, tick);
+                if (tick == 200 || tick == 400 || tick == 580) values.push_back(h.engine().muxEngine().clockValue());
+            });
+
+            std::vector<std::pair<uint32_t, int>> expected = on ?
+                std::vector<std::pair<uint32_t, int>> { { 0, 0 }, { 576, 1 }, { 768, 0 } } : // frozen again from 960 (freeze pattern repeats every 768)
+                std::vector<std::pair<uint32_t, int>> { { 0, 0 }, { 192, 1 }, { 384, 0 }, { 576, 1 }, { 768, 0 }, { 960, 1 } };
+            expectEqual(trace.changes.size(), expected.size());
+            for (size_t i = 0; i < expected.size() && i < trace.changes.size(); ++i) {
+                expectEqual(trace.changes[i].first, expected[i].first);
+                expectEqual(trace.changes[i].second, expected[i].second);
+            }
+            // mux pulse rate: held at 6 while frozen (on), alternating (off)
+            expectEqual(values.size(), size_t(3));
+            if (values.size() == 3) {
+                expectEqual(values[0], on ? 6 : 12);
+                expectEqual(values[1], 6);
+                expectEqual(values[2], 12);
+            }
+        }
+    }
+
+    CASE("freeze mux clk: a freeze step that lost its probability roll does not hold the clock speed sequence") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &clock = h.project().muxSection().clockSequence(0);
+        clock.setDivisor(12);
+        clock.setLastStep(63);
+        clock.setFreezeMuxClk(true);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setDivisor(12);
+        freeze.setLastStep(0);
+        freeze.setStep(0, true);
+        freeze.setProbability(0, 7);
+        h.simulator->wait(10);
+
+        int lastStep = -1;
+        int advanced = 0, held = 0, wrong = 0;
+        h.run(Sixteenth * 200, [&] (uint32_t tick) {
+            int step = h.engine().muxEngine().clockStep();
+            if (tick > 0 && tick % Sixteenth == 0) {
+                bool frozen = h.engine().muxEngine().frozen();
+                bool moved = step != lastStep;
+                if (moved == frozen) ++wrong;
+                if (moved) ++advanced; else ++held;
+            }
+            lastStep = step;
+        });
+        printf("freeze mux clk with 50%% freeze: %d advanced, %d held\n", advanced, held);
+        expectEqual(wrong, 0);
+        expectTrue(advanced > 40 && held > 40);
+    }
+
+    CASE("freeze mux clk: the mux reset measure resets the clock speed sequence while frozen") {
+        for (bool on : { false, true }) {
+            Harness &h = harness();
+            h.project().clear();
+            h.setupNoteTracks();
+            h.project().muxSection().setResetMeasure(1);
+            auto &clock = h.project().muxSection().clockSequence(0);
+            clock.setDivisor(48);
+            clock.setLastStep(15);
+            clock.setFreezeMuxClk(on);
+            // freeze 1/4 steps: on, off, on, on -> frozen at the mux reset (tick 768, freeze restarts on step 0)
+            auto &freeze = h.project().muxSection().freezeSequence(0);
+            freeze.setDivisor(48);
+            freeze.setLastStep(3);
+            freeze.setStep(0, true);
+            freeze.setStep(2, true);
+            freeze.setStep(3, true);
+            h.simulator->wait(10);
+
+            ClockTrace trace;
+            bool frozenAtReset = false;
+            h.run(1000, [&] (uint32_t tick) {
+                trace.observe(h, tick);
+                if (tick == 768) frozenAtReset = h.engine().muxEngine().frozen();
+            });
+            expectTrue(frozenAtReset);
+
+            std::vector<std::pair<uint32_t, int>> expected = on ?
+                std::vector<std::pair<uint32_t, int>> { { 0, 0 }, { 192, 1 }, { 768, 0 }, { 960, 1 } } :
+                std::vector<std::pair<uint32_t, int>> { { 0, 0 }, { 192, 1 }, { 384, 2 }, { 576, 3 }, { 768, 0 }, { 960, 1 } };
+            expectEqual(trace.changes.size(), expected.size());
+            for (size_t i = 0; i < expected.size() && i < trace.changes.size(); ++i) {
+                expectEqual(trace.changes[i].first, expected[i].first);
+                expectEqual(trace.changes[i].second, expected[i].second);
+            }
+        }
+    }
+
+    //----------------------------------------
     // Mux MIDI sync: sending (doc/MUX_MIDI_SYNC_SPEC.md, 2 and 3)
     //----------------------------------------
 

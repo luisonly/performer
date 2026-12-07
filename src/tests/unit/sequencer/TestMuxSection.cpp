@@ -123,6 +123,50 @@ UNIT_TEST("MuxSection") {
         expectEqual(freeze.probability(10), MuxFreezeSequence::Probability::Max);
     }
 
+    CASE("freeze mux clk: default off, round trip, version 42 loads off") {
+        MuxClockSequence clock;
+        clock.clear();
+        expectFalse(clock.freezeMuxClk());
+        clock.setFreezeMuxClk(true);
+        clock.setStep(3, 24);
+
+        {
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+            clock.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+            MuxClockSequence b;
+            b.clear();
+            b.read(reader);
+            expectTrue(b.freezeMuxClk());
+            expectEqual(b.step(3), 24);
+        }
+
+        // Version42 layout: settings and steps only
+        {
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Version42);
+            writer.write(uint16_t(12));         // divisor
+            writer.write(uint8_t(0));           // reset measure
+            writer.write(Types::RunMode::Forward);
+            writer.write(uint8_t(0));           // first step
+            writer.write(uint8_t(15));          // last step
+            for (int s = 0; s < CONFIG_STEP_COUNT; ++s) writer.write(uint8_t(12));
+            writer.write(uint8_t(0x5a));        // following data must not be read as freeze mux clk
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Version42);
+            MuxClockSequence b;
+            b.clear();
+            b.setFreezeMuxClk(true);
+            b.read(reader);
+            expectFalse(b.freezeMuxClk());
+            expectEqual(b.step(63), 12);
+        }
+    }
+
     CASE("new project tracks follow the mux") {
         projectARef().clear();
         for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {

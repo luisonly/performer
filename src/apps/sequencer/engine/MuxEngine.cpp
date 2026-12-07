@@ -42,13 +42,18 @@ bool MuxEngine::tick(uint32_t tick) {
     uint32_t sequenceTick = muxResetDivisor == 0 ? tick : tick % muxResetDivisor;
     bool muxReset = muxResetDivisor != 0 && sequenceTick == 0;
 
-    tickSequence(_clockState, clockSequence(), sequenceTick);
+    // freeze first, so the clock speed sequence sees this tick's freeze state (freeze mux clk)
     if (tickSequence(_freezeState, freezeSequence(), sequenceTick)) {
         // roll once on arrival, the result holds for the whole step (doc/GATE_FREEZE_SPEC.md, 2)
         const auto &sequence = freezeSequence();
         int step = _freezeState.step();
         int probability = (step >= 0 && step < CONFIG_STEP_COUNT) ? sequence.probability(step) : MuxFreezeSequence::Probability::Max;
         _freezeRollPassed = int(_rng.nextRange(MuxFreezeSequence::Probability::Range)) <= probability;
+    }
+    if (clockSequence().freezeMuxClk()) {
+        tickClockSequenceHeld(sequenceTick);
+    } else {
+        tickSequence(_clockState, clockSequence(), sequenceTick);
     }
 
     if (muxReset) {
@@ -76,6 +81,24 @@ bool MuxEngine::tickSequence(SequenceState &state, const Sequence &sequence, uin
         return true;
     }
     return false;
+}
+
+// Freeze mux clk (doc/GATE_FREEZE_SPEC.md, 5): same step timing (divisor, reset measure) as tickSequence, but the
+// position advances one step per step boundary and only while not frozen, so after freeze ends the sequence
+// continues from the held step at its next own step boundary. A reset (own reset measure, mux reset measure,
+// transport start) always moves it to the first step, even while frozen.
+void MuxEngine::tickClockSequenceHeld(uint32_t tick) {
+    const auto &sequence = clockSequence();
+    uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
+    uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
+    uint32_t relativeTick = resetDivisor == 0 ? tick : tick % resetDivisor;
+
+    if (relativeTick == 0) {
+        _clockState.reset();
+        _clockState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), _rng);
+    } else if (relativeTick % divisor == 0 && !frozen()) {
+        _clockState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), _rng);
+    }
 }
 
 int MuxEngine::clockValue() const {

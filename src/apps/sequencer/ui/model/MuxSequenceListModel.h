@@ -8,6 +8,7 @@
 
 // Settings of a mux sequence (clock speed or freeze), used for quick edit on the mux edit pages.
 // MuxResetMeasure is the mux section's own (per project) reset measure, edited from the clock speed page.
+// FreezeMuxClk is a clock speed sequence setting (doc/GATE_FREEZE_SPEC.md, 5), only available on the clock speed page.
 class MuxSequenceListModel : public ListModel {
 public:
     enum Item {
@@ -17,12 +18,15 @@ public:
         Divisor,
         ResetMeasure,
         MuxResetMeasure,
+        FreezeMuxClk,
         Last
     };
 
-    void setSequence(MuxSequence *sequence, MuxSection *section) {
+    // clockSequence: the edited clock speed sequence, nullptr on the freeze page
+    void setSequence(MuxSequence *sequence, MuxSection *section, MuxClockSequence *clockSequence = nullptr) {
         _sequence = sequence;
         _section = section;
+        _clockSequence = clockSequence;
     }
 
     virtual int rows() const override {
@@ -52,6 +56,7 @@ public:
         case Divisor:       _sequence->editDivisor(value, shift); break;
         case ResetMeasure:  _sequence->editResetMeasure(value, shift); break;
         case MuxResetMeasure: _section->editResetMeasure(value, shift); break;
+        case FreezeMuxClk:  if (_clockSequence) _clockSequence->editFreezeMuxClk(value, shift); break;
         case Last:          break;
         }
     }
@@ -66,6 +71,8 @@ public:
             return 16;
         case RunMode:
             return int(Types::RunMode::Last);
+        case FreezeMuxClk:
+            return _clockSequence ? 2 : -1;
         case Last:
             break;
         }
@@ -80,6 +87,7 @@ public:
         case Divisor:       return _sequence->indexedDivisor();
         case ResetMeasure:  return _sequence->resetMeasure();
         case MuxResetMeasure: return _section->resetMeasure();
+        case FreezeMuxClk:  return _clockSequence ? int(_clockSequence->freezeMuxClk()) : -1;
         case Last:          break;
         }
         return -1;
@@ -96,6 +104,7 @@ public:
         case Divisor:       _sequence->setIndexedDivisor(index); break;
         case ResetMeasure:  _sequence->setResetMeasure(index); break;
         case MuxResetMeasure: _section->setResetMeasure(index); break;
+        case FreezeMuxClk:  if (_clockSequence) _clockSequence->setFreezeMuxClk(index != 0); break;
         case Last:          break;
         }
     }
@@ -111,6 +120,7 @@ private:
         case Divisor:       return "Divisor";
         case ResetMeasure:  return "Reset Measure";
         case MuxResetMeasure: return "Mux Reset";
+        case FreezeMuxClk:  return "Freeze Mux Clk";
         case Last:          break;
         }
         return nullptr;
@@ -124,10 +134,12 @@ private:
         case Divisor:       _sequence->printDivisor(str); break;
         case ResetMeasure:  _sequence->printResetMeasure(str); break;
         case MuxResetMeasure: _section->printResetMeasure(str); break;
+        case FreezeMuxClk:  if (_clockSequence) _clockSequence->printFreezeMuxClk(str); break;
         case Last:          break;
         }
     }
 
     MuxSequence *_sequence = nullptr;
     MuxSection *_section = nullptr;
+    MuxClockSequence *_clockSequence = nullptr;
 };

@@ -125,6 +125,9 @@ enum ProjectVersion {
     // added MuxFreezeSequence probabilities
     Version42 = 42,
 
+    // added MuxClockSequence::freezeMuxClk
+    Version43 = 43,
+
 
     // automatically derive latest version
     Last,

@@ -21,7 +21,7 @@ static const ContextMenuModel::Item contextMenuItems[] = {
     { "INIT" },
 };
 
-// quick edit: page + steps 9-16 (S14: the mux section's own reset measure, clock speed page only)
+// quick edit: page + steps 9-16 (clock speed page only: S14 the mux section's own reset measure, S15 freeze mux clk)
 static const MuxSequenceListModel::Item quickEditItems[8] = {
     MuxSequenceListModel::Item::FirstStep,
     MuxSequenceListModel::Item::LastStep,
@@ -29,13 +29,14 @@ static const MuxSequenceListModel::Item quickEditItems[8] = {
     MuxSequenceListModel::Item::Divisor,
     MuxSequenceListModel::Item::ResetMeasure,
     MuxSequenceListModel::Item::MuxResetMeasure,
-    MuxSequenceListModel::Item::Last,
+    MuxSequenceListModel::Item::FreezeMuxClk,
     MuxSequenceListModel::Item::Last
 };
 
 static MuxSequenceListModel::Item quickEditItem(MuxSequenceEditPage::Kind kind, int index) {
     auto item = quickEditItems[index];
-    if (item == MuxSequenceListModel::Item::MuxResetMeasure && kind != MuxSequenceEditPage::Kind::Clock) {
+    if ((item == MuxSequenceListModel::Item::MuxResetMeasure || item == MuxSequenceListModel::Item::FreezeMuxClk) &&
+        kind != MuxSequenceEditPage::Kind::Clock) {
         return MuxSequenceListModel::Item::Last;
     }
     return item;
@@ -362,7 +363,7 @@ void MuxSequenceEditPage::contextAction(int index) {
 }
 
 void MuxSequenceEditPage::quickEdit(int index) {
-    _listModel.setSequence(&sequence(), &_project.muxSection());
+    _listModel.setSequence(&sequence(), &_project.muxSection(), _kind == Kind::Clock ? &clockSequence() : nullptr);
     auto item = quickEditItem(_kind, index);
     if (item != MuxSequenceListModel::Item::Last) {
         _manager.pages().quickEdit.show(_listModel, int(item));

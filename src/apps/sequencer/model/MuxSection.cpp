@@ -89,6 +89,7 @@ void MuxClockSequence::editStep(int index, int value, bool shift) {
 void MuxClockSequence::clear() {
     clearSettings();
     clearSteps();
+    _freezeMuxClk = false;
 }
 
 void MuxClockSequence::clearSteps() {
@@ -98,6 +99,7 @@ void MuxClockSequence::clearSteps() {
 void MuxClockSequence::write(VersionedSerializedWriter &writer) const {
     writeSettings(writer);
     writeArray(writer, _steps);
+    writer.write(_freezeMuxClk);
 }
 
 void MuxClockSequence::read(VersionedSerializedReader &reader) {
@@ -106,6 +108,9 @@ void MuxClockSequence::read(VersionedSerializedReader &reader) {
     for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
         setStep(i, _steps[i]);
     }
+    // added in Version43, older projects load with Off
+    _freezeMuxClk = false;
+    reader.read(_freezeMuxClk, ProjectVersion::Version43);
 }
 
 //----------------------------------------
