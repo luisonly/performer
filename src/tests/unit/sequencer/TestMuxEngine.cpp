@@ -1603,6 +1603,57 @@ UNIT_TEST("MuxEngine") {
     }
 
     //----------------------------------------
+    // No note monitoring (doc/GATE_FREEZE_RATIOS_SPEC.md, 2)
+    //----------------------------------------
+
+    CASE("no note monitoring: incoming MIDI notes and held steps play nothing, even with Monitor Mode Always") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().setSelectedTrackIndex(0);
+        // as if a project saved with Always had not been forced off
+        h.project().setMonitorMode(Types::MonitorMode::Always);
+        h.simulator->wait(20);
+
+        // stopped: incoming MIDI note on the selected note track
+        bool gate = false;
+        h.simulator->sendMidi(0, MidiMessage::makeNoteOn(0, 60, 100));
+        for (int i = 0; i < 50; ++i) { h.simulator->wait(1); gate |= h.trackEngine(0).gateOutput(0); }
+        h.simulator->sendMidi(0, MidiMessage::makeNoteOff(0, 60));
+        h.simulator->wait(10);
+        expectFalse(gate);
+
+        // stopped: a held step (step monitoring)
+        h.trackEngine(0).as<NoteTrackEngine>().setMonitorStep(3);
+        for (int i = 0; i < 50; ++i) { h.simulator->wait(1); gate |= h.trackEngine(0).gateOutput(0); }
+        h.trackEngine(0).as<NoteTrackEngine>().setMonitorStep(-1);
+        expectFalse(gate);
+
+        h.project().setMonitorMode(Types::MonitorMode::Off);
+    }
+
+    CASE("no note monitoring: a MIDI/CV track still converts incoming MIDI") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().setTrackMode(1, Track::TrackMode::MidiCv);
+        auto &source = h.project().track(1).midiCvTrack().source();
+        source.setPort(Types::MidiPort::Midi);
+        source.setChannel(-1);
+        h.simulator->wait(20);
+
+        bool gate = false;
+        h.simulator->sendMidi(0, MidiMessage::makeNoteOn(0, 60, 100));
+        for (int i = 0; i < 50; ++i) { h.simulator->wait(1); gate |= h.trackEngine(1).gateOutput(0); }
+        h.simulator->sendMidi(0, MidiMessage::makeNoteOff(0, 60));
+        h.simulator->wait(10);
+        expectTrue(gate);
+        expectFalse(h.trackEngine(1).gateOutput(0));
+        h.project().clear();
+        h.simulator->wait(20);
+    }
+
+    //----------------------------------------
     // Octa freeze (doc/OCTA_FREEZE_SPEC.md): CC 48 in / out
     //----------------------------------------
 

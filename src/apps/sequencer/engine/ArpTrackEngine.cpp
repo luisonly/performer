@@ -419,13 +419,13 @@ void ArpTrackEngine::update(float dt) {
     };
 
     // check for step monitoring
-    bool stepMonitoring = (!running && _monitorStepIndex >= 0);
+    bool stepMonitoring = CONFIG_NOTE_MONITORING && (!running && _monitorStepIndex >= 0);
 
     // check for live monitoring
     auto monitorMode = _model.project().monitorMode();
-    bool liveMonitoring =
+    bool liveMonitoring = CONFIG_NOTE_MONITORING && (
         (monitorMode == Types::MonitorMode::Always) ||
-        (monitorMode == Types::MonitorMode::Stopped && !running);
+        (monitorMode == Types::MonitorMode::Stopped && !running));
 
     if (stepMonitoring) {
         const auto &step = sequence.step(_monitorStepIndex);

@@ -189,7 +189,7 @@ void CurveTrackEngine::update(float dt) {
     const auto &range = Types::voltageRangeInfo(_sequence->range());
 
     // override due to monitoring or recording
-    if (!running && !recording && _monitorStepIndex >= 0) {
+    if (CONFIG_NOTE_MONITORING && !running && !recording && _monitorStepIndex >= 0) {
         // step monitoring (first priority)
         const auto &step = sequence.step(_monitorStepIndex);
         float min = float(step.min()) / CurveSequence::Min::Max;

@@ -63,6 +63,12 @@
 // MIDI/CV tracks, MIDI monitoring, the arp keyboard, MIDI routes, sync and mux MIDI are not affected.
 #define CONFIG_MIDI_RECORDING           0
 
+// Note monitoring (doc/GATE_FREEZE_RATIOS_SPEC.md, 2): set to 1 to bring back the Monitor Mode setting, live
+// monitoring (incoming MIDI and CV/Gate input notes played by the selected track) and step monitoring (a held step
+// played while stopped, Curve CV included). Off: the saved Monitor Mode is ignored and loaded as Off.
+// MIDI/CV tracks, the arp keyboard, mux MIDI, octa freeze, clock and transport are not affected.
+#define CONFIG_NOTE_MONITORING          0
+
 
 #define CONFIG_ENABLE_ASTEROIDS
 // #define CONFIG_ENABLE_INTRO

@@ -35,7 +35,8 @@ void Project::clear() {
     setSyncMeasure(1);
     setScale(0);
     setRootNote(0);
-    setMonitorMode(Types::MonitorMode::Always);
+    // no note monitoring (CONFIG_NOTE_MONITORING 0): off
+    setMonitorMode(CONFIG_NOTE_MONITORING ? Types::MonitorMode::Always : Types::MonitorMode::Off);
     setRecordMode(Types::RecordMode::Overdub);
     setMidiInputMode(Types::MidiInputMode::All);
     setMidiIntegrationMode(Types::MidiIntegrationMode::None);
@@ -160,6 +161,10 @@ bool Project::read(VersionedSerializedReader &reader) {
     reader.read(_scale);
     reader.read(_rootNote);
     reader.read(_monitorMode, ProjectVersion::Version30);
+    // kept in the file, never acted on without note monitoring
+    if (!CONFIG_NOTE_MONITORING) {
+        _monitorMode = Types::MonitorMode::Off;
+    }
     reader.read(_recordMode);
     if (reader.dataVersion() >= ProjectVersion::Version29) {
         reader.read(_midiInputMode);

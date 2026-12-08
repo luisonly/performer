@@ -73,7 +73,9 @@ private:
         SyncMeasure,
         Scale,
         RootNote,
+#if CONFIG_NOTE_MONITORING
         MonitorMode,
+#endif
         RecordMode,
         MidiInput,
         MidiIntegrationMode,
@@ -96,7 +98,9 @@ private:
         case SyncMeasure:       return "Sync Measure";
         case Scale:             return "Scale";
         case RootNote:          return "Root Note";
+#if CONFIG_NOTE_MONITORING
         case MonitorMode:       return "Monitor Mode";
+#endif
         case RecordMode:        return "Record Mode";
         case MidiInput:         return "MIDI Input";
         case MidiIntegrationMode:   return "MIDI Integr.";
@@ -141,9 +145,11 @@ private:
         case RootNote:
             _project.printRootNote(str);
             break;
+#if CONFIG_NOTE_MONITORING
         case MonitorMode:
             _project.printMonitorMode(str);
             break;
+#endif
         case RecordMode:
             _project.printRecordMode(str);
             break;
@@ -201,9 +207,11 @@ private:
         case RootNote:
             _project.editRootNote(value, shift);
             break;
+#if CONFIG_NOTE_MONITORING
         case MonitorMode:
             _project.editMonitorMode(value, shift);
             break;
+#endif
         case RecordMode:
             _project.editRecordMode(value, shift);
             break;

@@ -374,6 +374,22 @@ UNIT_TEST("MuxSection") {
         }
     }
 
+    CASE("no note monitoring: new project Monitor Mode Off, a project saved with Always loads Off") {
+        projectARef().clear();
+        expectTrue(projectARef().monitorMode() == Types::MonitorMode::Off);
+        projectARef().setMonitorMode(Types::MonitorMode::Always);
+
+        std::vector<uint8_t> buffer(1024 * 1024);
+        MemoryWriter memoryWriter(buffer.data(), buffer.size());
+        VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+        projectARef().write(writer);
+        MemoryReader memoryReader(buffer.data(), buffer.size());
+        VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+        expectTrue(projectBRef().read(reader));
+        expectTrue(projectBRef().monitorMode() == Types::MonitorMode::Off);
+        projectARef().clear();
+    }
+
     CASE("project round trip") {
         projectARef().clear();
         projectARef().track(2).setClockSource(Track::ClockSource::Track);
