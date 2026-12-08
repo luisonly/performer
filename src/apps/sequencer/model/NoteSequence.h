@@ -50,6 +50,11 @@ public:
         First,      // 1: first hit only
         Odd,        // Od: hits 1, 3, 5, ...
         Even,       // EV: hits 2, 4, 6, ...
+        // ratios (doc/GATE_FREEZE_RATIOS_SPEC.md, 1): 1:N plays hits 1, 1 + N, 1 + 2N, ... Appended, so saved steps
+        // keep their value; 1:2 (same as Od) and 1:5 left out, the 3-bit field holds 8 values (user decision)
+        OneIn3,     // 1:3: hits 1, 4, 7, ...
+        OneIn4,     // 1:4: hits 1, 5, 9, ...
+        OneIn6,     // 1:6: hits 1, 7, 13, ...
         Last
     };
 
@@ -60,6 +65,9 @@ public:
         case GateFreezeMode::First:     return "1";
         case GateFreezeMode::Odd:       return "Od";
         case GateFreezeMode::Even:      return "EV";
+        case GateFreezeMode::OneIn3:    return "1:3";
+        case GateFreezeMode::OneIn4:    return "1:4";
+        case GateFreezeMode::OneIn6:    return "1:6";
         case GateFreezeMode::Last:      break;
         }
         return nullptr;
@@ -71,6 +79,9 @@ public:
         case GateFreezeMode::First:     return hit == 1;
         case GateFreezeMode::Odd:       return hit % 2 == 1;
         case GateFreezeMode::Even:      return hit % 2 == 0;
+        case GateFreezeMode::OneIn3:    return (hit - 1) % 3 == 0;
+        case GateFreezeMode::OneIn4:    return (hit - 1) % 4 == 0;
+        case GateFreezeMode::OneIn6:    return (hit - 1) % 6 == 0;
         default:                        return true;
         }
     }

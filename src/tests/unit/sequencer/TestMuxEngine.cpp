@@ -1026,6 +1026,32 @@ UNIT_TEST("MuxEngine") {
         }
     }
 
+    CASE("gate freeze ratios 1:3 / 1:4 / 1:6: 13 hits held on a step") {
+        using Mode = NoteSequence::GateFreezeMode;
+        // track arrives on step 2 at tick 96, freeze steps 3 - 14 (ticks 144 - 719): hits 1 - 13 every 48 ticks
+        // (96 ... 672), released at 720. Freeze turns on after the arrival hit played, so counting goes on from 2.
+        auto hitTick = [] (int hit) { return uint32_t(96 + 48 * (hit - 1)); };
+        struct Expect { Mode mode; std::vector<int> hits; };
+        std::vector<Expect> expects = {
+            { Mode::OneIn3, { 1, 4, 7, 10, 13 } },
+            { Mode::OneIn4, { 1, 5, 9, 13 } },
+            { Mode::OneIn6, { 1, 7, 13 } },
+            { Mode::Odd,    { 1, 3, 5, 7, 9, 11, 13 } }, // what 1:2 would play
+        };
+        for (const auto &expect : expects) {
+            Harness &h = harness();
+            auto run = gateFreezeRun(h, 3, 14, 800, [&] (NoteSequence &s) { s.step(2).setGateFreeze(expect.mode); });
+            auto gates = gatesBetween(run, 96, 720);
+            printf("gate freeze %s:", NoteSequence::gateFreezeModeName(expect.mode));
+            for (auto g : gates) printf(" %d", int(g - 96) / 48 + 1);
+            printf("\n");
+            expectEqual(gates.size(), expect.hits.size());
+            for (size_t i = 0; i < gates.size() && i < expect.hits.size(); ++i) expectEqual(gates[i], hitTick(expect.hits[i]));
+            expectEqual(run.stepAt(719), 2);
+            expectEqual(run.stepAt(720), 3);
+        }
+    }
+
     CASE("gate freeze NF: the track keeps advancing as if not frozen, the next step's value applies") {
         using Mode = NoteSequence::GateFreezeMode;
         Harness &h = harness();

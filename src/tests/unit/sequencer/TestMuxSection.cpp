@@ -258,15 +258,16 @@ UNIT_TEST("MuxSection") {
         project.clear();
     }
 
-    CASE("note step gate freeze: default D, five values, round trip, version 44 loads D") {
+    CASE("note step gate freeze: default D, eight values, round trip, version 44 loads D") {
         using Mode = NoteSequence::GateFreezeMode;
         NoteSequence::Step step;
         expectTrue(step.gateFreeze() == Mode::Default);
         expectEqual(NoteSequence::layerRange(NoteSequence::Layer::GateFreeze).min, 0);
-        expectEqual(NoteSequence::layerRange(NoteSequence::Layer::GateFreeze).max, 4);
+        expectEqual(NoteSequence::layerRange(NoteSequence::Layer::GateFreeze).max, 7);
         expectEqual(NoteSequence::layerDefaultValue(NoteSequence::Layer::GateFreeze), 0);
-        const char *names[] = { "D", "NF", "1", "Od", "EV" };
-        for (int i = 0; i < 5; ++i) {
+        // the existing values keep their numbers, the ratios are appended
+        const char *names[] = { "D", "NF", "1", "Od", "EV", "1:3", "1:4", "1:6" };
+        for (int i = 0; i < 8; ++i) {
             expectEqual(std::string(NoteSequence::gateFreezeModeName(Mode(i))), std::string(names[i]));
         }
 
@@ -280,7 +281,10 @@ UNIT_TEST("MuxSection") {
         step.setLayerValue(NoteSequence::Layer::GateFreeze, 3);
         expectEqual(step.layerValue(NoteSequence::Layer::GateFreeze), 3);
         step.setGateFreeze(Mode(7));
-        expectTrue(step.gateFreeze() == Mode::Even);
+        expectTrue(step.gateFreeze() == Mode::OneIn6);
+        step.setGateFreeze(Mode(9));
+        expectTrue(step.gateFreeze() == Mode::OneIn6);
+        expectEqual(int(Mode::Even), 4);
 
         // filter
         expectTrue(NoteSequence::gateFreezePlays(Mode::First, 1));
@@ -289,6 +293,11 @@ UNIT_TEST("MuxSection") {
         expectFalse(NoteSequence::gateFreezePlays(Mode::Odd, 4));
         expectFalse(NoteSequence::gateFreezePlays(Mode::Even, 1));
         expectTrue(NoteSequence::gateFreezePlays(Mode::Even, 6));
+        for (int hit = 1; hit <= 13; ++hit) {
+            expectEqual(NoteSequence::gateFreezePlays(Mode::OneIn3, hit), (hit - 1) % 3 == 0);
+            expectEqual(NoteSequence::gateFreezePlays(Mode::OneIn4, hit), (hit - 1) % 4 == 0);
+            expectEqual(NoteSequence::gateFreezePlays(Mode::OneIn6, hit), (hit - 1) % 6 == 0);
+        }
 
         for (uint32_t version : { uint32_t(ProjectVersion::Latest), uint32_t(ProjectVersion::Version44) }) {
             NoteSequence::Step a;
