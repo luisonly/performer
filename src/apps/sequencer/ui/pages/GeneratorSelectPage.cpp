@@ -20,6 +20,8 @@ void GeneratorSelectPage::show(ResultCallback callback) {
 }
 
 void GeneratorSelectPage::enter() {
+    _listModel.setRangeRandomAvailable(_project.selectedTrack().trackMode() == Track::TrackMode::Note);
+    setSelectedRow(std::min(selectedRow(), _listModel.rows() - 1));
 }
 
 void GeneratorSelectPage::exit() {

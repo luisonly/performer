@@ -1,6 +1,8 @@
 #pragma once
 
 #include "BasePage.h"
+
+#include "engine/generators/Generator.h"
 #include "ui/StepSelection.h"
 #include "engine/generators/SequenceBuilder.h"
 
@@ -41,7 +43,7 @@ public:
 
 private:
     void drawEuclideanGenerator(Canvas &canvas, const EuclideanGenerator &generator) const;
-    void drawRandomGenerator(Canvas &canvas, const RandomGenerator &generator) const;
+    void drawRandomGenerator(Canvas &canvas, const GeneratorPattern &pattern) const;
 
     Generator *_generator;
 

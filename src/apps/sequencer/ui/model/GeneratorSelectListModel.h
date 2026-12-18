@@ -8,8 +8,11 @@
 
 class GeneratorSelectListModel : public ListModel {
 public:
+    // Range Random (the last mode) is only listed on note tracks
+    void setRangeRandomAvailable(bool available) { _rangeRandomAvailable = available; }
+
     virtual int rows() const override {
-        return int(Generator::Mode::Last);
+        return int(Generator::Mode::Last) - (_rangeRandomAvailable ? 0 : 1);
     }
 
     virtual int columns() const override {
@@ -27,4 +30,6 @@ public:
 
     virtual void setSelectedScale(int defaultScale, bool force = false) override {};
 
+private:
+    bool _rangeRandomAvailable = false;
 };

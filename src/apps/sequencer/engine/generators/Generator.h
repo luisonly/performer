@@ -8,6 +8,8 @@
 
 #include <array>
 
+class Scale;
+
 typedef std::array<uint8_t, CONFIG_STEP_COUNT> GeneratorPattern;
 
 class Generator {
@@ -16,6 +18,7 @@ public:
         InitLayer,
         Euclidean,
         Random,
+        RangeRandom,    // note tracks only (doc/NOTE_RANGE_RANDOM_VEL_MOD_SPEC.md, 1)
         Last
     };
 
@@ -24,6 +27,7 @@ public:
         case Mode::InitLayer:   return "Init Layer";
         case Mode::Euclidean:   return "Euclidean";
         case Mode::Random:      return "Random";
+        case Mode::RangeRandom: return "Range Random";
         case Mode::Last:        break;
         }
         return nullptr;
@@ -51,7 +55,9 @@ public:
 
     virtual void update() = 0;
 
-    static Generator *execute(Generator::Mode mode, SequenceBuilder &builder, std::bitset<CONFIG_STEP_COUNT> &selected);
+    // scale / rootNote: the note track's, needed by RangeRandom (nullptr: RangeRandom is not available)
+    static Generator *execute(Generator::Mode mode, SequenceBuilder &builder, std::bitset<CONFIG_STEP_COUNT> &selected,
+                              const Scale *scale = nullptr, int rootNote = 0);
 
 protected:
     SequenceBuilder &_builder;

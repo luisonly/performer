@@ -1134,13 +1134,20 @@ void NoteSequenceEditPage::tieNotes() {
 void NoteSequenceEditPage::generateSequence() {
     _manager.pages().generatorSelect.show([this] (bool success, Generator::Mode mode) {
         if (success) {
-            auto builder = _builderContainer.create<NoteSequenceBuilder>(_project.selectedNoteSequence(), layer());
+            // range random always writes notes: show the note layer
+            if (mode == Generator::Mode::RangeRandom) {
+                _project.setSelectedNoteSequenceLayer(Layer::Note);
+            }
+            auto &sequence = _project.selectedNoteSequence();
+            auto builder = _builderContainer.create<NoteSequenceBuilder>(sequence, layer());
 
             if (_stepSelection.none()) {
                 _stepSelection.selectAll();
             }
 
-            auto generator = Generator::execute(mode, *builder, _stepSelection.selected());
+            const auto &scale = sequence.selectedScale(_project.scale());
+            int rootNote = sequence.selectedRootNote(_project.rootNote());
+            auto generator = Generator::execute(mode, *builder, _stepSelection.selected(), &scale, rootNote);
             if (generator) {
                 _manager.pages().generator.show(generator, &_stepSelection);
             }

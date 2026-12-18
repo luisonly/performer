@@ -8,8 +8,12 @@
 #include "apps/sequencer/model/Project.h"
 #include "apps/sequencer/model/ProjectVersion.h"
 #include "apps/sequencer/ui/model/MuxMidiListModel.h"
+#include "apps/sequencer/engine/generators/RangeRandomGenerator.h"
+#include "apps/sequencer/engine/generators/RandomGenerator.h"
+#include "apps/sequencer/engine/generators/SequenceBuilder.h"
 
 #include <memory>
+#include <set>
 #include <vector>
 
 // created on first use: a Project built during static initialization would run before the
@@ -669,6 +673,105 @@ UNIT_TEST("MuxSection") {
         midi.setOctaOutChannel(11);
         expectFalse(midi.octaLoopRisk());
         project.clear();
+    }
+
+    // runs Range Random on a note sequence (all steps or the given ones), returns the notes of all 64 steps
+    auto rangeRandom = [] (NoteSequence &sequence, int seed, int base, int spread, int scaleIndex, int rootNote,
+                           std::bitset<CONFIG_STEP_COUNT> selected) {
+        NoteSequenceBuilder builder(sequence, NoteSequence::Layer::Note);
+        RangeRandomGenerator::Params params;
+        params.seed = seed;
+        params.baseNote = base;
+        params.spread = spread;
+        RangeRandomGenerator generator(builder, params, selected, Scale::get(scaleIndex), rootNote);
+        std::vector<int> notes;
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) notes.push_back(sequence.step(i).note());
+        return notes;
+    };
+    auto allSteps = [] { std::bitset<CONFIG_STEP_COUNT> b; b.set(); return b; };
+
+    CASE("range random: base C0 spread 3 picks only C0 / C#0 / D0, seeds differ, gates untouched") {
+        NoteSequence sequence;
+        sequence.clear();
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) sequence.step(i).setGate(i % 3 == 0);
+        // semitone scale, root C: stored note n plays MIDI 60 + n, C0 = MIDI 12 -> -48
+        std::vector<std::vector<int>> runs;
+        std::set<int> seen;
+        for (int seed : { 1, 2, 3 }) {
+            auto notes = rangeRandom(sequence, seed, 12, 3, 0, 0, allSteps());
+            for (int n : notes) {
+                expectTrue(n >= -48 && n <= -46);
+                seen.insert(n);
+            }
+            runs.push_back(notes);
+        }
+        expectEqual(seen.size(), size_t(3));
+        expectTrue(runs[0] != runs[1] && runs[1] != runs[2]);
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) expectEqual(sequence.step(i).gate(), i % 3 == 0);
+
+        // base C2 spread 1: every note C2 (MIDI 36 -> -24)
+        for (int n : rangeRandom(sequence, 7, 36, 1, 0, 0, allSteps())) expectEqual(n, -24);
+
+        // root D: the window is absolute pitch, C0 - D0 is stored -50 ... -48
+        for (int n : rangeRandom(sequence, 4, 12, 3, 0, 2, allSteps())) expectTrue(n >= -50 && n <= -48);
+    }
+
+    CASE("range random: selected steps only, other steps keep their notes") {
+        NoteSequence sequence;
+        sequence.clear();
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) sequence.step(i).setNote(5);
+        std::bitset<CONFIG_STEP_COUNT> selected;
+        selected.set(2);
+        selected.set(9);
+        auto notes = rangeRandom(sequence, 11, 12, 3, 0, 0, selected);
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+            if (selected[i]) {
+                expectTrue(notes[i] >= -48 && notes[i] <= -46);
+            } else {
+                expectEqual(notes[i], 5);
+            }
+        }
+    }
+
+    CASE("range random: other scales pick only scale notes inside the semitone window (option b)") {
+        NoteSequence sequence;
+        sequence.clear();
+        // major (scale 1): C0 - D0 holds C and D only, degrees -28 (C0) and -27 (D0)
+        std::set<int> seen;
+        for (int seed : { 1, 2, 3, 4 }) {
+            for (int n : rangeRandom(sequence, seed, 12, 3, 1, 0, allSteps())) {
+                expectTrue(n == -28 || n == -27);
+                seen.insert(n);
+            }
+        }
+        expectEqual(seen.size(), size_t(2));
+        // C#0 alone is not in major: the nearest scale note is used (C0 or D0)
+        for (int n : rangeRandom(sequence, 5, 13, 1, 1, 0, allSteps())) expectTrue(n == -28 || n == -27);
+        // a whole octave of major: 7 notes, all within C0 - B0
+        seen.clear();
+        for (int seed = 0; seed < 8; ++seed) for (int n : rangeRandom(sequence, seed, 12, 12, 1, 0, allSteps())) seen.insert(n);
+        expectEqual(seen.size(), size_t(7));
+        expectEqual(*seen.begin(), -28);
+        expectEqual(*seen.rbegin(), -22);
+    }
+
+    CASE("random generator unchanged: still writes the note layer from its seed") {
+        NoteSequence a, b;
+        a.clear();
+        b.clear();
+        auto selected = allSteps();
+        RandomGenerator::Params params;
+        params.seed = 42;
+        NoteSequenceBuilder builderA(a, NoteSequence::Layer::Note);
+        RandomGenerator generatorA(builderA, params, selected);
+        NoteSequenceBuilder builderB(b, NoteSequence::Layer::Note);
+        RandomGenerator generatorB(builderB, params, selected);
+        bool changed = false;
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+            expectEqual(a.step(i).note(), b.step(i).note());
+            changed |= a.step(i).note() != 0;
+        }
+        expectTrue(changed);
     }
 
     CASE("version 39 track loads on its own clock") {

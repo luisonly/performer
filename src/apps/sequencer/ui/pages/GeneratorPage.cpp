@@ -6,6 +6,7 @@
 #include "engine/generators/Generator.h"
 #include "engine/generators/EuclideanGenerator.h"
 #include "engine/generators/RandomGenerator.h"
+#include "engine/generators/RangeRandomGenerator.h"
 
 enum class ContextAction {
     Init,
@@ -79,7 +80,11 @@ void GeneratorPage::draw(Canvas &canvas) {
         drawEuclideanGenerator(canvas, *static_cast<const EuclideanGenerator *>(_generator));
         break;
     case Generator::Mode::Random:
-        drawRandomGenerator(canvas, *static_cast<const RandomGenerator *>(_generator));
+        drawRandomGenerator(canvas, static_cast<const RandomGenerator *>(_generator)->pattern());
+        break;
+    case Generator::Mode::RangeRandom:
+        // bars: each step's note position in the window
+        drawRandomGenerator(canvas, static_cast<const RangeRandomGenerator *>(_generator)->pattern());
         break;
     case Generator::Mode::Last:
         break;
@@ -242,8 +247,7 @@ void GeneratorPage::drawEuclideanGenerator(Canvas &canvas, const EuclideanGenera
     }
 }
 
-void GeneratorPage::drawRandomGenerator(Canvas &canvas, const RandomGenerator &generator) const {
-    const auto &pattern = generator.pattern();
+void GeneratorPage::drawRandomGenerator(Canvas &canvas, const GeneratorPattern &pattern) const {
     int steps = pattern.size();
     if (_project.selectedTrack().trackMode() == Track::TrackMode::Stochastic || _project.selectedTrack().trackMode() == Track::TrackMode::Arp) {
         steps = 12;
