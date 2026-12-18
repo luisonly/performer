@@ -103,6 +103,12 @@ private:
     // set while triggering a step whose gate is filtered out by gate freeze (CV still updates)
     bool _gateMuted = false;
 
+    // VEL / MOD (tracks 1-4): position in the current step, on the note playhead; held while frozen
+    uint32_t _velModTick = 0;
+    uint32_t _velModInterval = 1;
+    bool _velModHold = false;
+    void updateVelMod(bool restart, uint32_t interval);
+
     struct Gate {
         uint32_t tick;
         bool gate;

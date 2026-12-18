@@ -3,13 +3,19 @@
 
 #include "model/Model.h"
 #include "model/MidiOutput.h"
+#include "model/Project.h"
 
 #include "core/midi/MidiMessage.h"
 
+// velocity of notes on an output whose VEL Track source is not a note track
+static constexpr int NoVelModVelocity = 100;
+
 MidiOutputEngine::MidiOutputEngine(Engine &engine, Model &model):
     _engine(engine),
+    _project(model.project()),
     _midiOutput(model.project().midiOutput())
 {
+    _velModVelocity.fill(VelModSection::levelToValue(VelModSection::Kind::Vel, VelModSection::defaultLevel(VelModSection::Kind::Vel)));
 }
 
 void MidiOutputEngine::reset() {
@@ -31,6 +37,12 @@ void MidiOutputEngine::update(bool forceSendCC) {
         sendCC = true;
         _lastSendCCTicks = ticks;
     }
+    // MOD Track sources: a changed value goes out at most every 5 ms
+    bool sendMod = forceSendCC;
+    if (ticks >= _lastSendModTicks + os::time::ms(5)) {
+        sendMod = true;
+        _lastSendModTicks = ticks;
+    }
 
     for (int outputIndex = 0; outputIndex < CONFIG_MIDI_OUTPUT_COUNT; ++outputIndex) {
         const auto &output = _midiOutput.output(outputIndex);
@@ -41,6 +53,14 @@ void MidiOutputEngine::update(bool forceSendCC) {
             resetOutput(outputIndex);
             outputState.event = output.event();
             outputState.target = output.target();
+        }
+
+        // control source changed: a MOD source sends its next value even if it equals the last one sent
+        if (output.isControlChangeEvent() && outputState.controlSource != uint8_t(output.controlSource())) {
+            outputState.controlSource = uint8_t(output.controlSource());
+            outputState.control = -1;
+            outputState.sentControl = -1;
+            outputState.clearRequest(OutputState::ControlChange);
         }
 
         if (!outputState.requests) {
@@ -62,7 +82,8 @@ void MidiOutputEngine::update(bool forceSendCC) {
                 outputState.note :
                 int(output.noteSource()) - int(MidiOutput::Output::NoteSource::FirstNote);
 
-            int velocity = int(output.velocitySource()) <= int(MidiOutput::Output::VelocitySource::LastTrack) ?
+            // track sources and VEL Track sources: the velocity latched for this note
+            int velocity = (int(output.velocitySource()) <= int(MidiOutput::Output::VelocitySource::LastTrack) || output.velTrack() >= 0) ?
                 outputState.velocity :
                 int(output.velocitySource()) - int(MidiOutput::Output::VelocitySource::FirstVelocity);
 
@@ -93,7 +114,17 @@ void MidiOutputEngine::update(bool forceSendCC) {
         }
 
         // send control change requests
-        if (sendCC && outputState.hasRequest(OutputState::ControlChange)) {
+        int modTrack = output.modTrack();
+        if (modTrack >= 0) {
+            // MOD Track: the CC number is the track's Midi CC, the output's own CC number is not used
+            if (sendMod && outputState.hasRequest(OutputState::ControlChange)) {
+                if (outputState.control != outputState.sentControl) {
+                    sendMidi(port, MidiMessage::makeControlChange(channel, _project.velMod().midiCc(modTrack), outputState.control));
+                    outputState.sentControl = outputState.control;
+                }
+                outputState.clearRequest(OutputState::ControlChange);
+            }
+        } else if (sendCC && outputState.hasRequest(OutputState::ControlChange)) {
             sendMidi(port, MidiMessage::makeControlChange(channel, output.controlNumber(), outputState.control));
             outputState.clearRequest(OutputState::ControlChange);
         }
@@ -107,6 +138,30 @@ void MidiOutputEngine::sendGate(int trackIndex, bool gate) {
 
         if (output.takesGateFromTrack(trackIndex)) {
             outputState.setRequest(gate ? OutputState::NoteOn : OutputState::NoteOff);
+            // VEL Track: the velocity is the VEL curve's value at note on; not a note track: fixed velocity
+            int velTrack = output.velTrack();
+            if (gate && velTrack >= 0) {
+                bool isNoteTrack = _project.track(velTrack).trackMode() == Track::TrackMode::Note;
+                outputState.velocity = isNoteTrack ? _velModVelocity[velTrack] : NoVelModVelocity;
+            }
+        }
+    }
+}
+
+void MidiOutputEngine::sendVelMod(int trackIndex, int velocity, int mod) {
+    if (!VelModSection::hasTrack(trackIndex)) {
+        return;
+    }
+    _velModVelocity[trackIndex] = clamp(velocity, 1, 127);
+
+    for (int outputIndex = 0; outputIndex < CONFIG_MIDI_OUTPUT_COUNT; ++outputIndex) {
+        const auto &output = _midiOutput.output(outputIndex);
+        auto &outputState = _outputStates[outputIndex];
+
+        // only changed values are sent (rate limited in update())
+        if (output.modTrack() == trackIndex && outputState.controlSource == uint8_t(output.controlSource()) && mod != outputState.control) {
+            outputState.control = mod;
+            outputState.setRequest(OutputState::ControlChange);
         }
     }
 }

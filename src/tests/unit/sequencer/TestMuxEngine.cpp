@@ -9,6 +9,7 @@
 #include "sim/Simulator.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -1403,6 +1404,174 @@ UNIT_TEST("MuxEngine") {
         for (auto t : ticks) if (t >= from && t < to) ++n;
         return n;
     };
+
+    // ---- VEL / MOD (doc/NOTE_RANGE_RANDOM_VEL_MOD_SPEC.md part 2)
+
+    // output: notes of track 0 on a channel, velocity from a source
+    auto noteOutput = [] (Harness &h, int index, int channel, MidiOutput::Output::VelocitySource velocitySource) {
+        auto &output = h.project().midiOutput().output(index);
+        output.setEvent(MidiOutput::Output::Event::Note);
+        output.target().setPort(Types::MidiPort::Midi);
+        output.target().setChannel(channel);
+        output.setGateSource(MidiOutput::Output::GateSource::FirstTrack);
+        output.setNoteSource(MidiOutput::Output::NoteSource::FirstTrack);
+        output.setVelocitySource(velocitySource);
+    };
+    auto velTrack = [] (int track) { return MidiOutput::Output::VelocitySource(int(MidiOutput::Output::VelocitySource::FirstVelTrack) + track); };
+    auto modOutput = [] (Harness &h, int index, int channel, int track) {
+        auto &output = h.project().midiOutput().output(index);
+        output.setEvent(MidiOutput::Output::Event::ControlChange);
+        output.target().setPort(Types::MidiPort::Midi);
+        output.target().setChannel(channel);
+        output.setControlNumber(10); // not used by MOD sources
+        output.setControlSource(MidiOutput::Output::ControlSource(int(MidiOutput::Output::ControlSource::FirstModTrack) + track));
+    };
+    auto noteOnVelocities = [] (Harness &h, int channel) {
+        std::vector<int> result;
+        for (const auto &e : h.midi.events) {
+            if (e.port == 0 && e.message.isNoteOn() && e.message.channel() == channel) result.push_back(e.message.velocity());
+        }
+        return result;
+    };
+    auto ccEvents = [] (Harness &h, int channel) {
+        std::vector<MidiRecorder::Event> result;
+        for (const auto &e : h.midi.events) {
+            if (e.port == 0 && e.message.isControlChange() && e.message.channel() == channel) result.push_back(e);
+        }
+        return result;
+    };
+    using VM = VelModSection;
+
+    CASE("vel/mod: VEL ramp 1 -> 127 over 16 steps, source VEL Track 1: velocities climb, never 0") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &vel = h.project().velMod().sequence(0, 0, VM::Kind::Vel);
+        for (int i = 0; i < 16; ++i) {
+            vel[i].setShape(VM::HighShape);
+            vel[i].setMinLevel((i * 63 + 7) / 15);
+            vel[i].setMaxLevel((i * 63 + 7) / 15);
+        }
+        noteOutput(h, 0, 2, velTrack(0));
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.run(Sixteenth * 16 - 1, [] (uint32_t) {});
+
+        auto v = noteOnVelocities(h, 2);
+        expectEqual(v.size(), size_t(16));
+        if (v.size() == 16) {
+            expectEqual(v.front(), 1);
+            expectEqual(v.back(), 127);
+            for (size_t i = 1; i < v.size(); ++i) expectTrue(v[i] > v[i - 1]);
+        }
+    }
+
+    CASE("vel/mod: default VEL 101; VEL Track of a non-note track: 100; fixed velocity unchanged; ramp within a step") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().setTrackMode(1, Track::TrackMode::Curve);
+        noteOutput(h, 0, 2, velTrack(0));
+        noteOutput(h, 1, 3, velTrack(1));
+        noteOutput(h, 2, 4, MidiOutput::Output::VelocitySource(int(MidiOutput::Output::VelocitySource::FirstVelocity) + 100));
+        h.simulator->wait(20);
+        h.midi.events.clear();
+        h.run(Sixteenth * 4 - 1, [] (uint32_t) {});
+        for (int channel : { 2, 3, 4 }) {
+            auto v = noteOnVelocities(h, channel);
+            expectEqual(v.size(), size_t(4));
+            for (int x : v) expectEqual(x, channel == 2 ? 101 : 100);
+        }
+        h.project().setTrackMode(1, Track::TrackMode::Note);
+    }
+
+    CASE("vel/mod: MOD sine, Midi CC 74, source MOD Track 1: CC 74 moves, no repeats, not flooding, never on CV") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().velMod().setMidiCc(0, 74);
+        auto &mod = h.project().velMod().sequence(0, 0, VM::Kind::Mod);
+        for (int i = 0; i < 16; ++i) {
+            mod[i].setShape(11); // bell (sine)
+            mod[i].setMinLevel(0);
+            mod[i].setMaxLevel(63);
+        }
+        modOutput(h, 0, 3, 0);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        std::vector<float> cvs;
+        h.run(Sixteenth * 4, [&] (uint32_t) { cvs.push_back(h.trackEngine(0).cvOutput(0)); });
+
+        auto cc = ccEvents(h, 3);
+        expectTrue(cc.size() > 20);
+        int minValue = 127, maxValue = 0;
+        for (size_t i = 0; i < cc.size(); ++i) {
+            expectEqual(int(cc[i].message.controlNumber()), 74);
+            minValue = std::min(minValue, int(cc[i].message.controlValue()));
+            maxValue = std::max(maxValue, int(cc[i].message.controlValue()));
+            if (i > 0) expectTrue(cc[i].message.controlValue() != cc[i - 1].message.controlValue());
+        }
+        expectTrue(minValue <= 5);
+        expectTrue(maxValue >= 120);
+        // at most one CC per 5 ms: 4 sixteenths at 120 BPM are 500 ms
+        expectTrue(cc.size() <= 500 / 5 + 2);
+        // two CCs never on the same engine tick (a tick is 2.6 ms)
+        for (size_t i = 1; i < cc.size(); ++i) expectTrue(cc[i].tick != cc[i - 1].tick);
+
+        // CV of the track: the note CV only (note = step index: 0 / 1 / 2 / 3 semitones)
+        for (float cv : cvs) {
+            float semis = cv * 12.f;
+            expectTrue(std::abs(semis - std::round(semis)) < 0.01f);
+        }
+    }
+
+    CASE("vel/mod: freeze holds VEL and MOD; MOD sends its first value when the source is chosen") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        // freeze steps 2 and 3: track 1 holds note step 1 on ticks 96 ... 191
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setStep(2, true);
+        freeze.setStep(3, true);
+        for (int kind = 0; kind < 2; ++kind) {
+            auto &sequence = h.project().velMod().sequence(0, 0, VM::Kind(kind));
+            for (int i = 0; i < 16; ++i) {
+                sequence[i].setShape(2); // ramp up
+                sequence[i].setMinLevel(0);
+                sequence[i].setMaxLevel(63);
+            }
+        }
+        noteOutput(h, 0, 2, velTrack(0));
+        modOutput(h, 1, 3, 0);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.run(Sixteenth * 6 - 1, [] (uint32_t) {});
+
+        auto cc = ccEvents(h, 3);
+        int during = 0, after = 0;
+        for (const auto &e : cc) {
+            // the held value can still go out on the first ticks of the freeze (5 ms limit), then nothing changes
+            if (e.tick >= 100 && e.tick < 192) ++during;
+            if (e.tick >= 192) ++after;
+        }
+        expectEqual(during, 0);
+        expectTrue(after > 10);
+        expectTrue(cc.size() > 0 && cc[0].tick <= 2);
+
+        // notes: steps 0, 1 start at velocity 1; the freeze retriggers (96, 144) repeat the held value
+        std::vector<std::pair<uint32_t, int>> notes;
+        for (const auto &e : h.midi.events) {
+            if (e.port == 0 && e.message.isNoteOn() && e.message.channel() == 2) notes.emplace_back(e.tick, e.message.velocity());
+        }
+        expectTrue(notes.size() >= 6);
+        if (notes.size() >= 6) {
+            expectEqual(notes[0].second, 1);
+            expectEqual(notes[1].second, 1);
+            expectTrue(notes[2].second > 100);
+            expectEqual(notes[3].second, notes[2].second);
+            expectEqual(notes[4].second, 1);
+        }
+    }
 
     CASE("clock out: new project uses Mux, CLK OUT on every mux pulse, RST OUT on start before the clock") {
         Harness &h = harness();

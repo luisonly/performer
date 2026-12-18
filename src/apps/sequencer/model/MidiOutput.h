@@ -58,17 +58,23 @@ public:
             Last,
         };
 
+        // VEL Track 1-4 / MOD Track 1-4: the VEL / MOD curves of note tracks 1-4 (VelModSection), appended so
+        // saved values keep their meaning
         enum class VelocitySource : uint8_t {
             FirstTrack,
             LastTrack = FirstTrack + 7,
             FirstVelocity,
             LastVelocity = FirstVelocity + 127,
+            FirstVelTrack,
+            LastVelTrack = FirstVelTrack + 3,
             Last,
         };
 
         enum class ControlSource : uint8_t {
             FirstTrack,
             LastTrack = FirstTrack + 7,
+            FirstModTrack,
+            LastModTrack = FirstModTrack + 3,
             Last,
         };
 
@@ -150,9 +156,18 @@ public:
         }
 
         void printVelocitySource(StringBuilder &str) const {
-            if (!printTrackSource(str, velocitySource())) {
+            if (velTrack() >= 0) {
+                str("VEL Track %d", velTrack() + 1);
+            } else if (!printTrackSource(str, velocitySource())) {
                 str("%d", int(velocitySource()) - int(VelocitySource::FirstVelocity));
             }
+        }
+
+        // note track (0-3) whose VEL curve sets the velocity, -1 if the source is something else
+        int velTrack() const {
+            int v = int(velocitySource());
+            return isNoteEvent() && v >= int(VelocitySource::FirstVelTrack) && v <= int(VelocitySource::LastVelTrack) ?
+                v - int(VelocitySource::FirstVelTrack) : -1;
         }
 
         // controlNumber
@@ -182,8 +197,17 @@ public:
         }
 
         void printControlSource(StringBuilder &str) const {
-            if (!printTrackSource(str, controlSource())) {
+            if (modTrack() >= 0) {
+                str("MOD Track %d", modTrack() + 1);
+            } else if (!printTrackSource(str, controlSource())) {
             }
+        }
+
+        // note track (0-3) whose MOD curve this output sends (CC number: that track's Midi CC), -1 otherwise
+        int modTrack() const {
+            int v = int(controlSource());
+            return isControlChangeEvent() && v >= int(ControlSource::FirstModTrack) && v <= int(ControlSource::LastModTrack) ?
+                v - int(ControlSource::FirstModTrack) : -1;
         }
 
         bool isNoteEvent() const {
