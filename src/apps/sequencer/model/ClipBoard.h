@@ -42,6 +42,7 @@ public:
     void copyArpSequence(const ArpSequence &noteSequence);
     void copyArpSequenceSteps(const ArpSequence &noteSequence, const SelectedSteps &selectedSteps);
     void copyPattern(int patternIndex);
+    void copyVelModSteps(const VelModSection::Sequence &sequence, const SelectedSteps &selectedSteps);
     void copyUserScale(const UserScale &userScale);
 
     void pasteTrack(Track &track) const;
@@ -56,6 +57,7 @@ public:
     void pasteArpSequence(ArpSequence &noteSequence) const;
     void pasteArpSequenceSteps(ArpSequence &noteSequence, const SelectedSteps &selectedSteps) const;    
     void pastePattern(int patternIndex) const;
+    void pasteVelModSteps(VelModSection::Sequence &sequence, const SelectedSteps &selectedSteps) const;
     void pasteUserScale(UserScale &userScale) const;
 
     bool canPasteTrack() const;
@@ -70,6 +72,7 @@ public:
     bool canPasteArpSequence() const;
     bool canPasteArpSequenceSteps() const;    
     bool canPastePattern() const;
+    bool canPasteVelModSteps() const;
     bool canPasteUserScale() const;
 
 private:
@@ -88,6 +91,7 @@ private:
         ArpSequenceSteps,        
         Pattern,
         UserScale,
+        VelModSteps,
     };
 
     struct NoteSequenceSteps {
@@ -115,6 +119,12 @@ private:
         SelectedSteps selected;
     };
 
+    // VEL / MOD steps (raw: pasting VEL steps on MOD keeps the levels, not the values)
+    struct VelModSteps {
+        VelModSection::Sequence sequence;
+        SelectedSteps selected;
+    };
+
     struct Pattern {
         struct {
             Track::TrackMode trackMode;
@@ -134,5 +144,5 @@ private:
 
     Project &_project;
     Type _type = Type::None;
-    Container<Track, NoteTrack, CurveTrack, MidiCvTrack, StochasticTrack, LogicTrack, ArpTrack, NoteSequence, NoteSequenceSteps, CurveSequence, CurveSequenceSteps, StochasticSequence, StochasticSequenceSteps, LogicSequence, LogicSequenceSteps, ArpSequence, ArpSequenceSteps, Pattern, UserScale> _container;
+    Container<Track, NoteTrack, CurveTrack, MidiCvTrack, StochasticTrack, LogicTrack, ArpTrack, NoteSequence, NoteSequenceSteps, CurveSequence, CurveSequenceSteps, StochasticSequence, StochasticSequenceSteps, LogicSequence, LogicSequenceSteps, ArpSequence, ArpSequenceSteps, Pattern, UserScale, VelModSteps> _container;
 };

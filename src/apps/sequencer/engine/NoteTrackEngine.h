@@ -43,6 +43,8 @@ public:
     bool isActiveSequence(const NoteSequence &sequence) const { return &sequence == _sequence; }
 
     int currentStep() const { return _currentStep; }
+    // VEL / MOD position in the current step (0..1)
+    float velModFraction() const { return std::min(1.f, float(_velModTick) / _velModInterval); }
     int currentRecordStep() const { return _stepRecorder.stepIndex(); }
     void setCurrentRecordStep(int value) {
         _stepRecorder.setStepIndex(value);

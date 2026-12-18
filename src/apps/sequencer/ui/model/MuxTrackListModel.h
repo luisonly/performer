@@ -5,21 +5,25 @@
 #include "RoutableListModel.h"
 
 #include "model/Track.h"
+#include "model/VelModSection.h"
 
 // Wraps a track mode specific list model and appends the mux section rows
 // (Clock Source, Mux Div), which belong to Track and are shared by all step based track modes.
+// Note tracks 1-4 also get Midi CC (the CC number of their MOD curve, stored in the VelModSection) below Mux Div.
 // The rows are appended so the row indices of the wrapped model stay unchanged.
 class MuxTrackListModel : public RoutableListModel {
 public:
     enum MuxItem {
         ClockSource,
         MuxDiv,
+        MidiCc,
         MuxLast
     };
 
-    void set(RoutableListModel &base, Track &track) {
+    void set(RoutableListModel &base, Track &track, VelModSection &velMod) {
         _base = &base;
         _track = &track;
+        _velMod = &velMod;
     }
 
     virtual int rows() const override {
@@ -46,6 +50,9 @@ public:
             case MuxDiv:
                 _track->printMuxDiv(str);
                 break;
+            case MidiCc:
+                str("%d", _velMod->midiCc(_track->trackIndex()));
+                break;
             case MuxLast:
                 break;
             }
@@ -67,6 +74,9 @@ public:
         case MuxDiv:
             _track->editMuxDiv(value, shift);
             break;
+        case MidiCc:
+            _velMod->editMidiCc(_track->trackIndex(), value, shift);
+            break;
         case MuxLast:
             break;
         }
@@ -81,6 +91,8 @@ public:
             return int(Track::ClockSource::Last);
         case MuxDiv:
             return Track::MuxDivMax;
+        case MidiCc:
+            return 128;
         case MuxLast:
             break;
         }
@@ -96,6 +108,8 @@ public:
             return int(_track->clockSource());
         case MuxDiv:
             return _track->muxDiv() - 1;
+        case MidiCc:
+            return _velMod->midiCc(_track->trackIndex());
         case MuxLast:
             break;
         }
@@ -116,6 +130,9 @@ public:
             break;
         case MuxDiv:
             _track->setMuxDiv(index + 1);
+            break;
+        case MidiCc:
+            _velMod->setMidiCc(_track->trackIndex(), index);
             break;
         case MuxLast:
             break;
@@ -138,6 +155,7 @@ private:
         switch (item) {
         case ClockSource:   return "Clock Source";
         case MuxDiv:        return "Mux Div";
+        case MidiCc:        return "Midi CC";
         case MuxLast:       break;
         }
         return nullptr;
@@ -145,9 +163,14 @@ private:
 
     // MIDI/CV tracks are not step based and do not follow the mux section
     int muxRows() const {
-        return _track->trackMode() == Track::TrackMode::MidiCv ? 0 : int(MuxLast);
+        if (_track->trackMode() == Track::TrackMode::MidiCv) {
+            return 0;
+        }
+        bool velMod = _track->trackMode() == Track::TrackMode::Note && VelModSection::hasTrack(_track->trackIndex());
+        return velMod ? int(MuxLast) : int(MidiCc);
     }
 
     RoutableListModel *_base = nullptr;
     Track *_track = nullptr;
+    VelModSection *_velMod = nullptr;
 };

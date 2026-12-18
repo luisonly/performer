@@ -17,6 +17,7 @@
 #include "MuxSequenceEditPage.h"
 #include "MuxMidiPage.h"
 #include "NoteSequenceEditPage.h"
+#include "VelModEditPage.h"
 #include "NoteSequencePage.h"
 #include "OverviewPage.h"
 #include "PatternPage.h"
@@ -56,6 +57,7 @@ struct Pages {
     CurveSequencePage curveSequence;
     StochasticSequencePage stochasticSequence;
     NoteSequenceEditPage noteSequenceEdit;
+    VelModEditPage velModEdit;
     CurveSequenceEditPage curveSequenceEdit;
     StochasticSequenceEditPage stochasticSequenceEdit;
     LogicSequencePage logicSequence;
@@ -106,6 +108,7 @@ struct Pages {
         curveSequence(manager, context),
         stochasticSequence(manager, context),
         noteSequenceEdit(manager, context),
+        velModEdit(manager, context),
         curveSequenceEdit(manager, context),
         stochasticSequenceEdit(manager, context),
         logicSequence(manager, context),

@@ -99,6 +99,7 @@ set(sources
     ui/pages/MuxSequenceEditPage.cpp
     ui/pages/MuxMidiPage.cpp
     ui/pages/NoteSequenceEditPage.cpp
+    ui/pages/VelModEditPage.cpp
     ui/pages/NoteSequencePage.cpp
     ui/pages/StochasticSequencePage.cpp
     ui/pages/StochasticSequenceEditPage.cpp

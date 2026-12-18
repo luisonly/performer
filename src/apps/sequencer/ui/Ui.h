@@ -36,6 +36,10 @@ public:
 
     void showAssert(const char *filename, int line, const char *msg);
 
+    // read access for tests
+    const Page *topPage() const { return _pageManager.top(); }
+    Pages &pages() { return _pages; }
+
 private:
     void handleKeys();
     void handleEncoder();

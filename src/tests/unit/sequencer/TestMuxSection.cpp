@@ -11,6 +11,8 @@
 #include "apps/sequencer/engine/generators/RangeRandomGenerator.h"
 #include "apps/sequencer/model/ClipBoard.h"
 #include "apps/sequencer/ui/model/OutputListModel.h"
+#include "apps/sequencer/ui/model/MuxTrackListModel.h"
+#include "apps/sequencer/ui/model/NoteTrackListModel.h"
 #include "apps/sequencer/engine/generators/RandomGenerator.h"
 #include "apps/sequencer/engine/generators/SequenceBuilder.h"
 
@@ -969,6 +971,36 @@ UNIT_TEST("MuxSection") {
         output.setControlNumber(10);
         list.edit(numberRow, 1, 5, false);
         expectEqual(value(numberRow), std::string("15"));
+        project.clear();
+    }
+
+    CASE("track settings: Midi CC below Mux Div on note tracks 1-4 only") {
+        auto &project = projectARef();
+        project.clear();
+        NoteTrackListModel base;
+        MuxTrackListModel list;
+        auto name = [&] (int row) { FixedStringBuilder<32> str; list.cell(row, 0, str); return std::string(str); };
+        auto value = [&] (int row) { FixedStringBuilder<32> str; list.cell(row, 1, str); return std::string(str); };
+
+        auto &track = project.track(0);
+        base.setTrack(track.noteTrack());
+        list.set(base, track, project.velMod());
+        int muxDivRow = base.rows() + 1;
+        expectEqual(list.rows(), base.rows() + 3);
+        expectEqual(name(muxDivRow), std::string("Mux Div"));
+        expectEqual(name(muxDivRow + 1), std::string("Midi CC"));
+        expectEqual(value(muxDivRow + 1), std::string("1"));
+        list.edit(muxDivRow + 1, 1, 73, false);
+        expectEqual(project.velMod().midiCc(0), 74);
+        expectEqual(value(muxDivRow + 1), std::string("74"));
+        list.edit(muxDivRow + 1, 1, 100, false);
+        expectEqual(project.velMod().midiCc(0), 127);
+
+        // track 5: no Midi CC
+        auto &track5 = project.track(4);
+        base.setTrack(track5.noteTrack());
+        list.set(base, track5, project.velMod());
+        expectEqual(list.rows(), base.rows() + 2);
         project.clear();
     }
 

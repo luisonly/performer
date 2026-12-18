@@ -1183,6 +1183,127 @@ UNIT_TEST("MuxEngine") {
         return result;
     };
 
+    //----------------------------------------
+    // VEL / MOD pages (doc/NOTE_RANGE_RANDOM_VEL_MOD_SPEC.md part 2, step 4)
+    //----------------------------------------
+
+    auto pressKey = [&button] (Harness &h, int key) {
+        // keep presses apart (a second press within 300 ms is a double press)
+        h.simulator->wait(350);
+        button(h, key, true);
+        button(h, key, false);
+        h.simulator->wait(10);
+    };
+    // 0: note step page, 1: VEL, 2: MOD, -1: other page
+    auto view = [] (Harness &h) {
+        auto &pages = h.app->ui.pages();
+        const Page *top = h.app->ui.topPage();
+        if (top == &pages.noteSequenceEdit) return 0;
+        if (top == &pages.velModEdit) return pages.velModEdit.kind() == VelModSection::Kind::Vel ? 1 : 2;
+        return -1;
+    };
+
+    CASE("vel/mod pages: selected track's button cycles notes -> VEL -> MOD -> notes; other track, track 5, leaving: notes") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.simulator->wait(20);
+        h.project().setSelectedTrackIndex(0);
+        showPage(h, PageKeyMap::SequenceEdit);
+        expectEqual(view(h), 0);
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 1);
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 2);
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 0);
+        expectEqual(h.project().selectedTrackIndex(), 0);
+
+        // another track: selects it, notes; its own button then cycles it
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 1);
+        pressKey(h, Key::Track1);
+        expectEqual(h.project().selectedTrackIndex(), 1);
+        expectEqual(view(h), 0);
+        pressKey(h, Key::Track1);
+        expectEqual(view(h), 1);
+        // back to track 1: notes
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 0);
+
+        // track 5: no VEL / MOD, stays on notes
+        pressKey(h, Key::Track4);
+        pressKey(h, Key::Track4);
+        expectEqual(h.project().selectedTrackIndex(), 4);
+        expectEqual(view(h), 0);
+
+        // leaving the step page and coming back: notes
+        pressKey(h, Key::Track0);
+        pressKey(h, Key::Track0);
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 2);
+        showPage(h, PageKeyMap::Track);
+        expectEqual(view(h), -1);
+        showPage(h, PageKeyMap::SequenceEdit);
+        expectEqual(view(h), 0);
+
+        // a curve track: no VEL / MOD (track modes change from the track page, as on the hardware)
+        showPage(h, PageKeyMap::Track);
+        h.project().setTrackMode(2, Track::TrackMode::Curve);
+        h.simulator->wait(20);
+        showPage(h, PageKeyMap::SequenceEdit);
+        pressKey(h, Key::Track2);
+        pressKey(h, Key::Track2);
+        expectEqual(h.project().selectedTrackIndex(), 2);
+        expectTrue(h.app->ui.topPage() == &h.app->ui.pages().curveSequenceEdit);
+        showPage(h, PageKeyMap::Track);
+        pressKey(h, Key::Track0);
+        h.project().setTrackMode(2, Track::TrackMode::Note);
+        h.simulator->wait(20);
+    }
+
+    CASE("vel/mod pages: VEL page edits VEL of the selected pattern only, MOD page MOD, in levels") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.simulator->wait(20);
+        h.project().setSelectedTrackIndex(0);
+        showPage(h, PageKeyMap::SequenceEdit);
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 1);
+
+        auto &vel = h.project().velMod().sequence(0, 0, VelModSection::Kind::Vel);
+        auto &mod = h.project().velMod().sequence(0, 0, VelModSection::Kind::Mod);
+        // F2 (MIN), hold step 3, turn right twice
+        pressKey(h, Key::F1);
+        button(h, Key::Step2, true);
+        h.simulator->rotateEncoder(1);
+        h.simulator->wait(5);
+        h.simulator->rotateEncoder(1);
+        h.simulator->wait(5);
+        button(h, Key::Step2, false);
+        expectEqual(vel[2].minLevel(), 52);
+        expectEqual(vel[2].maxLevel(), 50);
+        expectEqual(vel[1].minLevel(), 50);
+        expectEqual(mod[2].minLevel(), 0);
+        expectEqual(h.project().velMod().sequence(0, 1, VelModSection::Kind::Vel)[2].minLevel(), 50);
+
+        // MOD page, F1 (SHAPE): shape of step 1 from high (1) to ramp up (2)
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 2);
+        pressKey(h, Key::F0);
+        button(h, Key::Step0, true);
+        h.simulator->rotateEncoder(1);
+        h.simulator->wait(5);
+        button(h, Key::Step0, false);
+        expectEqual(mod[0].shape(), 2);
+        expectEqual(vel[0].shape(), VelModSection::HighShape);
+
+        pressKey(h, Key::Track0);
+        expectEqual(view(h), 0);
+        showPage(h, PageKeyMap::Track);
+    }
+
     CASE("manual freeze: holding the encoder on the Freeze / Clock Speed page freezes, freeze note goes out") {
         for (int pageKey : { int(Key::Track6), int(Key::Track5) }) {
             Harness &h = midiHarness();

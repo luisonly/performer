@@ -60,4 +60,12 @@ private:
 
     Mode _mode;
     Mode _lastMode;
+
+public:
+    // note step page view of note tracks 1-4: 0 notes, 1 VEL, 2 MOD (pressing the selected track's button cycles it)
+    int velModView() const { return _velModView; }
+
+private:
+    bool velModAvailable() const;
+    uint8_t _velModView = 0;
 };

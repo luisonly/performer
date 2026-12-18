@@ -309,3 +309,21 @@ bool ClipBoard::canPastePattern() const {
 bool ClipBoard::canPasteUserScale() const {
     return _type == Type::UserScale;
 }
+
+void ClipBoard::copyVelModSteps(const VelModSection::Sequence &sequence, const SelectedSteps &selectedSteps) {
+    _type = Type::VelModSteps;
+    auto &steps = _container.as<VelModSteps>();
+    steps.sequence = sequence;
+    steps.selected = selectedSteps;
+}
+
+void ClipBoard::pasteVelModSteps(VelModSection::Sequence &sequence, const SelectedSteps &selectedSteps) const {
+    if (canPasteVelModSteps()) {
+        const auto &steps = _container.as<VelModSteps>();
+        ModelUtils::copySteps(steps.sequence, steps.selected, sequence, selectedSteps);
+    }
+}
+
+bool ClipBoard::canPasteVelModSteps() const {
+    return _type == Type::VelModSteps;
+}

@@ -20,6 +20,7 @@ void TopPage::init() {
         switch (event) {
         case Project::Event::ProjectCleared:
         case Project::Event::ProjectRead:
+            _velModView = 0;
             // reset local state in pages
             pages.routing.reset();
             pages.midiOutput.reset();
@@ -28,6 +29,10 @@ void TopPage::init() {
             break;
         case Project::Event::TrackModeChanged:
         case Project::Event::SelectedTrackIndexChanged:
+            // another track (or mode): back to the note step page
+            _velModView = 0;
+            setMode(_mode);
+            break;
         case Project::Event::SelectedPatternIndexChanged:
             setMode(_mode);
             break;
@@ -91,7 +96,14 @@ void TopPage::keyPress(KeyPressEvent &event) {
     const auto &key = event.key();
 
     if (key.isTrackSelect()) {
-        _project.setSelectedTrackIndex(key.trackSelect());
+        if (key.trackSelect() == _project.selectedTrackIndex() && _mode == Mode::SequenceEdit &&
+            !key.shiftModifier() && velModAvailable()) {
+            // the selected track's button again on the step page: notes -> VEL -> MOD -> notes
+            _velModView = (_velModView + 1) % 3;
+            setSequenceEditPage();
+        } else {
+            _project.setSelectedTrackIndex(key.trackSelect());
+        }
         event.consume();
     }
 
@@ -134,8 +146,17 @@ void TopPage::encoder(EncoderEvent &event) {
     event.consume();
 }
 
+bool TopPage::velModAvailable() const {
+    return _project.selectedTrack().trackMode() == Track::TrackMode::Note && VelModSection::hasTrack(_project.selectedTrackIndex());
+}
+
 void TopPage::setMode(Mode mode) {
     auto &pages = _manager.pages();
+
+    // leaving the step page: back to notes next time
+    if (mode != Mode::SequenceEdit) {
+        _velModView = 0;
+    }
 
     _lastMode = _mode;
 
@@ -256,7 +277,13 @@ void TopPage::setSequenceEditPage() {
 
     switch (_project.selectedTrack().trackMode()) {
     case Track::TrackMode::Note:
-        setMainPage(pages.noteSequenceEdit);
+        if (_velModView != 0 && velModAvailable()) {
+            pages.velModEdit.setKind(_velModView == 1 ? VelModSection::Kind::Vel : VelModSection::Kind::Mod);
+            setMainPage(pages.velModEdit);
+        } else {
+            _velModView = 0;
+            setMainPage(pages.noteSequenceEdit);
+        }
         break;
     case Track::TrackMode::Curve:
         setMainPage(pages.curveSequenceEdit);
