@@ -14,7 +14,6 @@
 
 #include "core/utils/StringBuilder.h"
 #include <bitset>
-#include <iostream>
 
 enum class ContextAction {
     Init,
