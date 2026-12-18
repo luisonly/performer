@@ -5,6 +5,7 @@
 #include "ListModel.h"
 
 #include "model/MidiOutput.h"
+#include "model/Project.h"
 
 class OutputListModel : public ListModel {
 public:
@@ -27,8 +28,9 @@ public:
         LastControlChangeItem,
     };
 
-    OutputListModel(MidiOutput::Output &output) :
-        _output(output)
+    OutputListModel(MidiOutput::Output &output, const Project &project) :
+        _output(output),
+        _project(project)
     {}
 
     virtual int rows() const override {
@@ -113,7 +115,9 @@ private:
                 _output.printNoteSource(str);
                 break;
             case VelocitySource:
-                _output.printVelocitySource(str);
+                if (!printUnavailable(str, "VEL", _output.velTrack())) {
+                    _output.printVelocitySource(str);
+                }
                 break;
             case LastNoteItem:
             break;
@@ -121,10 +125,17 @@ private:
         } else if (_output.isControlChangeEvent()) {
             switch (ControlChangeItem(item)) {
             case ControlNumber:
-                _output.printControlNumber(str);
+                if (_output.modTrack() >= 0) {
+                    // MOD Track: the track's Midi CC (set in its track settings), not editable here
+                    str("%d (Track %d)", _project.velMod().midiCc(_output.modTrack()), _output.modTrack() + 1);
+                } else {
+                    _output.printControlNumber(str);
+                }
                 break;
             case ControlSource:
-                _output.printControlSource(str);
+                if (!printUnavailable(str, "MOD", _output.modTrack())) {
+                    _output.printControlSource(str);
+                }
                 break;
             case LastControlChangeItem:
                 break;
@@ -161,7 +172,9 @@ private:
         } else if (_output.isControlChangeEvent()) {
             switch (ControlChangeItem(item)) {
             case ControlNumber:
-                _output.editControlNumber(value, shift);
+                if (_output.modTrack() < 0) {
+                    _output.editControlNumber(value, shift);
+                }
                 break;
             case ControlSource:
                 _output.editControlSource(value, shift);
@@ -172,7 +185,18 @@ private:
         }
     }
 
+    // VEL / MOD Track source on a track that is not a note track: shown as n/a (short form, fits the value column);
+    // it sends nothing (MOD) or velocity 100 (VEL)
+    bool printUnavailable(StringBuilder &str, const char *kind, int track) const {
+        if (track >= 0 && _project.track(track).trackMode() != Track::TrackMode::Note) {
+            str("%s Trk %d n/a", kind, track + 1);
+            return true;
+        }
+        return false;
+    }
+
     virtual void setSelectedScale(int defaultScale, bool force = false) override {};
 
     MidiOutput::Output &_output;
+    const Project &_project;
 };

@@ -15,7 +15,7 @@ enum class Function {
 
 MidiOutputPage::MidiOutputPage(PageManager &manager, PageContext &context) :
     ListPage(manager, context, _outputListModel),
-    _outputListModel(_editOutput)
+    _outputListModel(_editOutput, context.model.project())
 {
     showOutput(0);
 }

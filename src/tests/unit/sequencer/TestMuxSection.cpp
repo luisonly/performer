@@ -10,11 +10,13 @@
 #include "apps/sequencer/ui/model/MuxMidiListModel.h"
 #include "apps/sequencer/engine/generators/RangeRandomGenerator.h"
 #include "apps/sequencer/model/ClipBoard.h"
+#include "apps/sequencer/ui/model/OutputListModel.h"
 #include "apps/sequencer/engine/generators/RandomGenerator.h"
 #include "apps/sequencer/engine/generators/SequenceBuilder.h"
 
 #include <memory>
 #include <set>
+#include <string>
 #include <vector>
 
 // created on first use: a Project built during static initialization would run before the
@@ -905,6 +907,69 @@ UNIT_TEST("MuxSection") {
         expectEqual(a.velMod().sequence(1, 6, VM::Kind::Vel)[2].maxLevel(), 20);
         expectTrue(sizeof(ClipBoard) < sizeof(Track) + 64);
         a.clear();
+    }
+
+    CASE("midi output menu: VEL / MOD Track sources, edit order, Midi CC shown and locked, n/a on other tracks") {
+        using O = MidiOutput::Output;
+        auto &project = projectARef();
+        project.clear();
+        project.velMod().setMidiCc(1, 74);
+        O output;
+        output.clear();
+        output.setEvent(O::Event::Note);
+        OutputListModel list(output, project);
+        auto value = [&] (int row) { FixedStringBuilder<32> str; list.cell(row, 1, str); return std::string(str); };
+        const int velRow = OutputListModel::VelocitySource;
+
+        // a new note output keeps velocity 100
+        expectEqual(value(velRow), std::string("100"));
+        // order: Track 1-8, VEL Track 1-4, fixed 0-127
+        output.setVelocitySource(O::VelocitySource(7));
+        expectEqual(value(velRow), std::string("Track 8"));
+        list.edit(velRow, 1, 1, false);
+        expectEqual(value(velRow), std::string("VEL Track 1"));
+        expectEqual(output.velTrack(), 0);
+        list.edit(velRow, 1, 3, false);
+        expectEqual(value(velRow), std::string("VEL Track 4"));
+        list.edit(velRow, 1, 1, false);
+        expectEqual(value(velRow), std::string("0"));
+        list.edit(velRow, 1, 1, true);
+        expectEqual(value(velRow), std::string("10"));
+        list.edit(velRow, 1, 1000, false);
+        expectEqual(value(velRow), std::string("127"));
+        list.edit(velRow, 1, -1000, false);
+        expectEqual(value(velRow), std::string("Track 1"));
+
+        // saved values keep their meaning: the fixed velocities are where they were
+        expectEqual(int(O::VelocitySource::FirstVelocity), 8);
+        expectEqual(int(O::VelocitySource::FirstVelTrack), 136);
+
+        output.setEvent(O::Event::ControlChange);
+        const int numberRow = OutputListModel::ControlNumber;
+        const int sourceRow = OutputListModel::ControlSource;
+        output.setControlNumber(10);
+        output.setControlSource(O::ControlSource(7));
+        list.edit(sourceRow, 1, 2, false);
+        expectEqual(value(sourceRow), std::string("MOD Track 2"));
+        expectEqual(value(numberRow), std::string("74 (Track 2)"));
+        list.edit(numberRow, 1, 5, false);
+        expectEqual(output.controlNumber(), 10);
+        expectEqual(value(numberRow), std::string("74 (Track 2)"));
+
+        // track 2 not a note track: n/a
+        project.setTrackMode(1, Track::TrackMode::Curve);
+        expectEqual(value(sourceRow), std::string("MOD Trk 2 n/a"));
+        output.setEvent(O::Event::Note);
+        output.setVelocitySource(O::VelocitySource(int(O::VelocitySource::FirstVelTrack) + 1));
+        expectEqual(value(velRow), std::string("VEL Trk 2 n/a"));
+
+        // back to a track source: the output's own CC number again, editable
+        output.setEvent(O::Event::ControlChange);
+        output.setControlSource(O::ControlSource(0));
+        output.setControlNumber(10);
+        list.edit(numberRow, 1, 5, false);
+        expectEqual(value(numberRow), std::string("15"));
+        project.clear();
     }
 
     CASE("version 39 track loads on its own clock") {

@@ -151,8 +151,22 @@ public:
             _data.note.velocitySource = ModelUtils::clampedEnum(velocitySource);
         }
 
+        // edit order: Track 1-8, VEL Track 1-4, then the fixed velocities 0-127 (shift: steps of 10)
+        static int velocitySourceEditIndex(VelocitySource source) {
+            int v = int(source);
+            if (v <= int(VelocitySource::LastTrack)) return v;
+            if (v >= int(VelocitySource::FirstVelTrack)) return 8 + v - int(VelocitySource::FirstVelTrack);
+            return 12 + v - int(VelocitySource::FirstVelocity);
+        }
+        static VelocitySource velocitySourceAtEditIndex(int index) {
+            index = clamp(index, 0, int(VelocitySource::Last) - 1);
+            if (index < 8) return VelocitySource(index);
+            if (index < 12) return VelocitySource(int(VelocitySource::FirstVelTrack) + index - 8);
+            return VelocitySource(int(VelocitySource::FirstVelocity) + index - 12);
+        }
         void editVelocitySource(int value, bool shift) {
-            setVelocitySource(ModelUtils::adjustedEnum(velocitySource(), value));
+            int index = velocitySourceEditIndex(velocitySource());
+            setVelocitySource(velocitySourceAtEditIndex(index + value * (shift && index >= 12 ? 10 : 1)));
         }
 
         void printVelocitySource(StringBuilder &str) const {
