@@ -9,6 +9,7 @@
 #include "apps/sequencer/model/ProjectVersion.h"
 #include "apps/sequencer/ui/model/MuxMidiListModel.h"
 #include "apps/sequencer/engine/generators/RangeRandomGenerator.h"
+#include "apps/sequencer/model/ClipBoard.h"
 #include "apps/sequencer/engine/generators/RandomGenerator.h"
 #include "apps/sequencer/engine/generators/SequenceBuilder.h"
 
@@ -772,6 +773,138 @@ UNIT_TEST("MuxSection") {
             changed |= a.step(i).note() != 0;
         }
         expectTrue(changed);
+    }
+
+    CASE("vel/mod: step packing, levels reach both ends, defaults") {
+        using VM = VelModSection;
+        expectEqual(VM::levelToValue(VM::Kind::Vel, 0), 1);
+        expectEqual(VM::levelToValue(VM::Kind::Vel, 63), 127);
+        expectEqual(VM::levelToValue(VM::Kind::Vel, 50), 101);
+        expectEqual(VM::levelToValue(VM::Kind::Mod, 0), 0);
+        expectEqual(VM::levelToValue(VM::Kind::Mod, 63), 127);
+        expectEqual(VM::levelToValue(VM::Kind::Mod, 1), 2);
+        for (int kind = 0; kind < 2; ++kind) {
+            int last = -1;
+            for (int level = 0; level < VM::LevelCount; ++level) {
+                int v = VM::levelToValue(VM::Kind(kind), level);
+                expectTrue(v > last);
+                expectEqual(VM::valueToLevel(VM::Kind(kind), v), level);
+                last = v;
+            }
+        }
+
+        VM::Step step;
+        step.setShape(15);
+        step.setMinLevel(63);
+        step.setMaxLevel(0);
+        expectEqual(step.shape(), 15);
+        expectEqual(step.minLevel(), 63);
+        expectEqual(step.maxLevel(), 0);
+        step.setMinLevel(5);
+        expectEqual(step.shape(), 15);
+        expectEqual(step.minLevel(), 5);
+        expectEqual(step.maxLevel(), 0);
+        // the 16 shapes evaluate as named (by the curve functions, not the Curve::Type names)
+        auto at = [] (int shape, float x) { return Curve::eval(VM::shapeCurve(shape), x); };
+        expectEqual(at(0, 0.5f), 0.f);                              // low
+        expectEqual(at(1, 0.5f), 1.f);                              // high
+        expectEqual(at(2, 0.25f), 0.25f);                           // ramp up
+        expectEqual(at(3, 0.25f), 0.75f);                           // ramp down
+        expectEqual(at(4, 0.5f), 0.25f);                            // exp up
+        expectEqual(at(5, 0.5f), 0.25f);                            // exp down
+        expectTrue(at(4, 0.1f) < at(5, 0.1f));
+        expectTrue(std::abs(at(6, 0.25f) - 0.5f) < 1e-5f);          // log up
+        expectTrue(std::abs(at(7, 0.75f) - 0.5f) < 1e-5f);          // log down
+        expectTrue(std::abs(at(8, 0.25f) - 0.15625f) < 1e-5f);      // smooth up
+        expectTrue(std::abs(at(9, 0.25f) - 0.84375f) < 1e-5f);      // smooth down
+        expectEqual(at(10, 0.5f), 1.f);                             // triangle
+        expectEqual(at(10, 0.25f), 0.5f);
+        expectTrue(std::abs(at(11, 0.5f) - 1.f) < 1e-5f);           // bell
+        expectTrue(std::abs(at(11, 0.f)) < 1e-5f);
+        expectEqual(at(12, 0.25f), 0.f);                            // step up
+        expectEqual(at(12, 0.75f), 1.f);
+        expectEqual(at(13, 0.25f), 1.f);                            // step down
+        expectTrue(std::abs(at(14, 0.5f)) < 1e-5f);                 // rev bell
+        expectEqual(at(15, 0.f), 1.f);                              // exp down 2x
+        expectEqual(at(15, 0.5f), 1.f);
+        expectEqual(at(15, 0.25f), 0.25f);
+
+        VM section;
+        const auto &vel = section.sequence(3, VM::SlotCount - 1, VM::Kind::Vel);
+        const auto &mod = section.sequence(0, 0, VM::Kind::Mod);
+        expectEqual(VM::midiValue(VM::Kind::Vel, vel[63], 0.5f), 101);
+        expectEqual(VM::midiValue(VM::Kind::Mod, mod[0], 0.f), 0);
+        expectEqual(section.midiCc(2), 1);
+    }
+
+    CASE("vel/mod: curve between min and max at full resolution, VEL never 0") {
+        using VM = VelModSection;
+        VM::Step ramp;
+        ramp.setShape(2); // ramp up
+        ramp.setMinLevel(0);
+        ramp.setMaxLevel(63);
+        std::set<int> vel, mod;
+        for (int i = 0; i <= 1000; ++i) {
+            vel.insert(VM::midiValue(VM::Kind::Vel, ramp, i / 1000.f));
+            mod.insert(VM::midiValue(VM::Kind::Mod, ramp, i / 1000.f));
+        }
+        expectEqual(vel.size(), size_t(127)); // 1 ... 127, every value
+        expectEqual(*vel.begin(), 1);
+        expectEqual(mod.size(), size_t(128)); // 0 ... 127, every value
+        VM::Step low;
+        low.setShape(0);
+        low.setMinLevel(0);
+        low.setMaxLevel(0);
+        expectEqual(VM::midiValue(VM::Kind::Vel, low, 0.3f), 1);
+    }
+
+    CASE("vel/mod: project round trip, clear pattern, snapshot, duplicate, clipboard pattern copy") {
+        using VM = VelModSection;
+        auto &a = projectARef();
+        a.clear();
+        a.velMod().sequence(0, 3, VM::Kind::Vel)[5].setMinLevel(7);
+        a.velMod().sequence(3, 15, VM::Kind::Mod)[63].setShape(11);
+        a.velMod().sequence(2, VM::SlotCount - 1, VM::Kind::Mod)[0].setMaxLevel(40);
+        a.velMod().setMidiCc(1, 74);
+
+        std::vector<uint8_t> buffer(1024 * 1024);
+        MemoryWriter memoryWriter(buffer.data(), buffer.size());
+        VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+        a.write(writer);
+        MemoryReader memoryReader(buffer.data(), buffer.size());
+        VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+        auto &b = projectBRef();
+        expectTrue(b.read(reader));
+        expectEqual(b.velMod().sequence(0, 3, VM::Kind::Vel)[5].minLevel(), 7);
+        expectEqual(b.velMod().sequence(0, 3, VM::Kind::Vel)[6].minLevel(), 50);
+        expectEqual(b.velMod().sequence(3, 15, VM::Kind::Mod)[63].shape(), 11);
+        expectEqual(b.velMod().sequence(2, VM::SlotCount - 1, VM::Kind::Mod)[0].maxLevel(), 40);
+        expectEqual(b.velMod().midiCc(1), 74);
+        expectEqual(b.velMod().midiCc(0), 1);
+
+        // clear pattern resets VEL / MOD of that pattern only
+        b.clearPattern(3);
+        expectEqual(b.velMod().sequence(0, 3, VM::Kind::Vel)[5].minLevel(), 50);
+        expectEqual(b.velMod().sequence(3, 15, VM::Kind::Mod)[63].shape(), 11);
+
+        // snapshot: VEL / MOD go into the snapshot slot and back on commit
+        a.clear();
+        a.velMod().sequence(1, 0, VM::Kind::Vel)[2].setMaxLevel(9);
+        a.playState().createSnapshot();
+        expectEqual(a.velMod().sequence(1, VM::SlotCount - 1, VM::Kind::Vel)[2].maxLevel(), 9);
+        a.velMod().sequence(1, VM::SlotCount - 1, VM::Kind::Vel)[2].setMaxLevel(20);
+        a.playState().commitSnapshot();
+        expectEqual(a.velMod().sequence(1, 0, VM::Kind::Vel)[2].maxLevel(), 20);
+
+        // clipboard: copying a pattern carries VEL / MOD of note tracks 1-4
+        static std::unique_ptr<ClipBoard> clipBoard(new ClipBoard(a));
+        a.velMod().sequence(3, 0, VM::Kind::Mod)[10].setMinLevel(33);
+        clipBoard->copyPattern(0);
+        clipBoard->pastePattern(6);
+        expectEqual(a.velMod().sequence(3, 6, VM::Kind::Mod)[10].minLevel(), 33);
+        expectEqual(a.velMod().sequence(1, 6, VM::Kind::Vel)[2].maxLevel(), 20);
+        expectTrue(sizeof(ClipBoard) < sizeof(Track) + 64);
+        a.clear();
     }
 
     CASE("version 39 track loads on its own clock") {

@@ -41,6 +41,7 @@ set(sources
     model/MidiCvTrack.cpp
     model/MidiOutput.cpp
     model/MuxSection.cpp
+    model/VelModSection.cpp
     model/Model.cpp
     model/ModelUtils.cpp
     model/NoteSequence.cpp

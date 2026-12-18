@@ -13,6 +13,7 @@
 #include "Routing.h"
 #include "MidiOutput.h"
 #include "MuxSection.h"
+#include "VelModSection.h"
 #include "Serialize.h"
 #include "FileDefs.h"
 
@@ -413,6 +414,11 @@ public:
     const MuxSection &muxSection() const { return _muxSection; }
           MuxSection &muxSection()       { return _muxSection; }
 
+    // VEL / MOD curves of note tracks 1-4
+
+    const VelModSection &velMod() const { return _velMod; }
+          VelModSection &velMod()       { return _velMod; }
+
     // pattern the mux section currently plays (follows track 1)
     int muxPatternIndex() const { return _playState.trackState(MuxSection::PatternTrackIndex).pattern(); }
 
@@ -714,6 +720,7 @@ private:
     Routing _routing;
     MidiOutput _midiOutput;
     MuxSection _muxSection;
+    VelModSection _velMod;
 
     uint8_t _stepsToStop;
     uint8_t _recordDelay;

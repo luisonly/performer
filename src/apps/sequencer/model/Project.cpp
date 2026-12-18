@@ -62,6 +62,7 @@ void Project::clear() {
     _routing.clear();
     _midiOutput.clear();
     _muxSection.clear();
+    _velMod.clear();
 
     for (auto &userScale : UserScale::userScales) {
         userScale.clear();
@@ -97,6 +98,7 @@ void Project::clearPattern(int patternIndex) {
         track.clearPattern(patternIndex);
     }
     _muxSection.clearPattern(patternIndex);
+    _velMod.clearPattern(patternIndex);
 }
 
 void Project::setTrackMode(int trackIndex, Track::TrackMode trackMode) {
@@ -141,6 +143,7 @@ void Project::write(VersionedSerializedWriter &writer) const {
     writer.write(_resetCvOnStop);
     writer.write(_useMultiCv);
     _muxSection.write(writer);
+    _velMod.write(writer);
 
     writer.writeHash();
 
@@ -200,6 +203,10 @@ bool Project::read(VersionedSerializedReader &reader) {
     reader.read(_useMultiCv, ProjectVersion::Version39);
     if (reader.dataVersion() >= ProjectVersion::Version40) {
         _muxSection.read(reader);
+    }
+    // older projects: VEL flat 101, MOD flat 0, Midi CC 1 (from clear())
+    if (reader.dataVersion() >= ProjectVersion::Version48) {
+        _velMod.read(reader);
     }
 
     bool success = reader.checkHash();

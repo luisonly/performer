@@ -91,6 +91,8 @@ void ClipBoard::copyArpSequenceSteps(const ArpSequence &sequence, const Selected
 }
 
 void ClipBoard::copyPattern(int patternIndex) {
+    // the pattern (with VEL / MOD) must stay smaller than a track, so the clipboard does not grow
+    static_assert(sizeof(Pattern) <= sizeof(Track), "clipboard pattern larger than a track");
     _type = Type::Pattern;
     auto &pattern = _container.as<Pattern>();
     pattern.muxClock = _project.muxSection().clockSequence(patternIndex);
@@ -101,6 +103,11 @@ void ClipBoard::copyPattern(int patternIndex) {
         switch (track.trackMode()) {
         case Track::TrackMode::Note:
             pattern.sequences[trackIndex].data.note = track.noteTrack().sequence(patternIndex);
+            if (VelModSection::hasTrack(trackIndex)) {
+                for (int kind = 0; kind < int(VelModSection::Kind::Last); ++kind) {
+                    pattern.velMod[trackIndex][kind] = _project.velMod().sequence(trackIndex, patternIndex, VelModSection::Kind(kind));
+                }
+            }
             break;
         case Track::TrackMode::Curve:
             pattern.sequences[trackIndex].data.curve = track.curveTrack().sequence(patternIndex);
@@ -219,6 +226,11 @@ void ClipBoard::pastePattern(int patternIndex) const {
                 switch (track.trackMode()) {
                 case Track::TrackMode::Note:
                     track.noteTrack().sequence(patternIndex) = pattern.sequences[trackIndex].data.note;
+                    if (VelModSection::hasTrack(trackIndex)) {
+                        for (int kind = 0; kind < int(VelModSection::Kind::Last); ++kind) {
+                            _project.velMod().sequence(trackIndex, patternIndex, VelModSection::Kind(kind)) = pattern.velMod[trackIndex][kind];
+                        }
+                    }
                     break;
                 case Track::TrackMode::Curve:
                     track.curveTrack().sequence(patternIndex) = pattern.sequences[trackIndex].data.curve;

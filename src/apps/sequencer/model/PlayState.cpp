@@ -198,6 +198,7 @@ void PlayState::createSnapshot() {
         int trackPatternIndex = trackState(trackIndex).pattern();
         _snapshot.lastTrackPatternIndex[trackIndex] = trackPatternIndex;
         _project.track(trackIndex).copyPattern(trackPatternIndex, SnapshotPatternIndex);
+        _project.velMod().copyPattern(trackIndex, trackPatternIndex, SnapshotPatternIndex);
         selectTrackPattern(trackIndex, SnapshotPatternIndex);
     }
 
@@ -227,6 +228,7 @@ void PlayState::commitSnapshot(int targetPattern) {
     for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
         int trackPatternIndex = targetPattern >= 0 ? targetPattern : _snapshot.lastTrackPatternIndex[trackIndex];
         _project.track(trackIndex).copyPattern(SnapshotPatternIndex, trackPatternIndex);
+        _project.velMod().copyPattern(trackIndex, SnapshotPatternIndex, trackPatternIndex);
         if (trackIndex == MuxSection::PatternTrackIndex) {
             _project.muxSection().copyPattern(SnapshotPatternIndex, trackPatternIndex);
         }

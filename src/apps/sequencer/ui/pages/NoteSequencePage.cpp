@@ -204,6 +204,8 @@ void NoteSequencePage::pasteSequence() {
 
 void NoteSequencePage::duplicateSequence() {
     if (_project.selectedTrack().duplicatePattern(_project.selectedPatternIndex())) {
+        // VEL / MOD go with the note sequence
+        _project.velMod().copyPattern(_project.selectedTrackIndex(), _project.selectedPatternIndex(), _project.selectedPatternIndex() + 1);
         showMessage("SEQUENCE DUPLICATED");
     }
 }

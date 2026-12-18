@@ -140,6 +140,9 @@ enum ProjectVersion {
     // added MuxMidiConfig octa freeze (CC48 in / out)
     Version47 = 47,
 
+    // added VelModSection (VEL / MOD curves of note tracks 1-4, Midi CC)
+    Version48 = 48,
+
 
     // automatically derive latest version
     Last,
