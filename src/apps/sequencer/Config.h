@@ -70,5 +70,7 @@
 #define CONFIG_NOTE_MONITORING          0
 
 
-#define CONFIG_ENABLE_ASTEROIDS
+// Asteroids easter egg (Project page, page + S16): removed to save RAM and flash. To bring it back, define this
+// and add asteroids/Asteroids.cpp and ui/pages/AsteroidsPage.cpp back to CMakeLists.txt.
+// #define CONFIG_ENABLE_ASTEROIDS
 // #define CONFIG_ENABLE_INTRO
