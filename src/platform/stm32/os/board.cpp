@@ -6,6 +6,9 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include <cerrno>
+#include <cstddef>
+
 extern "C" {
 
 void * __dso_handle;
@@ -91,6 +94,25 @@ void vApplicationStackOverflowHook(TaskHandle_t task, const char *name) {
     dbg_assert(false, nullptr, 0, "STACK OVERFLOW in %s", name);
 #endif
 	while (1);
+}
+
+/* Heap for malloc / new: the .heap region of the linker script (rest of CCM RAM). The libnosys _sbrk() grows the
+heap without any limit, which let it run past the end of CCM RAM; this one stops at _heap_end. */
+extern char _heap_start, _heap_end;
+
+void *_sbrk(ptrdiff_t increment) {
+    static char *heapEnd = &_heap_start;
+    char *previous = heapEnd;
+    if (increment > 0 && increment > &_heap_end - heapEnd) {
+#if CONFIG_ENABLE_DEBUG
+        dbg_assert(false, nullptr, 0, "HEAP FULL: %d of %d bytes used, %d more requested",
+            int(heapEnd - &_heap_start), int(&_heap_end - &_heap_start), int(increment));
+#endif
+        errno = ENOMEM;
+        return reinterpret_cast<void *>(-1);
+    }
+    heapEnd += increment;
+    return previous;
 }
 
 } // extern "C"

@@ -100,8 +100,23 @@ SECTIONS
 	 */
 	/DISCARD/ : { *(.eh_frame) }
 
-	. = ALIGN(4);
-	end = .;
+	/*
+	 * Heap (malloc / new): the rest of CCM RAM after .ccmram_bss. It used to start at an unchecked "end = ." after
+	 * .ccmram_bss and grow without any limit, so when .ccmram_bss grew the heap silently ran past the end of CCM
+	 * (bus fault). Now _heap_start.._heap_end is the rest of CCM RAM, _sbrk() (os/board.cpp) never goes
+	 * past _heap_end, and the build fails if less than HEAP_MIN_SIZE is left.
+	 */
+	_heap_start = ALIGN(_eccmram_bss, 8);
+	_heap_end = ORIGIN(CCMRAM) + LENGTH(CCMRAM);
+	end = _heap_start;
 }
 
 PROVIDE(_stack = ORIGIN(RAM) + LENGTH(RAM));
+
+/* the heap needs about 10 KB at runtime (settings, lookup tables, temporary copies in the UI) */
+HEAP_MIN_SIZE = 13K;
+ASSERT(_heap_end - _heap_start >= HEAP_MIN_SIZE, "CCM RAM: not enough left for the heap (HEAP_MIN_SIZE)")
+
+/* main RAM after .bss is the interrupt / startup stack (MSP); main() needs about 1.4 KB, interrupts much less */
+MSP_MIN_SIZE = 3K;
+ASSERT(_stack - _ebss >= MSP_MIN_SIZE, "RAM: not enough left for the interrupt stack (MSP_MIN_SIZE)")

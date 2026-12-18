@@ -111,12 +111,13 @@ static CCMRAM_BSS os::PeriodicTask<CONFIG_ENGINE_TASK_STACK_SIZE> engineTask("en
     taskAlive(1);
 });
 
-static CCMRAM_BSS os::PeriodicTask<CONFIG_USBH_TASK_STACK_SIZE> usbhTask("usbh", CONFIG_USBH_TASK_PRIORITY, os::time::ms(1), [] () {
+// usbh and ui task stacks are in main RAM, to leave CCM RAM room for the heap (see stm32f405.ld)
+static os::PeriodicTask<CONFIG_USBH_TASK_STACK_SIZE> usbhTask("usbh", CONFIG_USBH_TASK_PRIORITY, os::time::ms(1), [] () {
     usbh.process();
     taskAlive(2);
 });
 
-static CCMRAM_BSS os::PeriodicTask<CONFIG_UI_TASK_STACK_SIZE> uiTask("ui", CONFIG_UI_TASK_PRIORITY, os::time::ms(1), [] () {
+static os::PeriodicTask<CONFIG_UI_TASK_STACK_SIZE> uiTask("ui", CONFIG_UI_TASK_PRIORITY, os::time::ms(1), [] () {
     ui.update();
     taskAlive(3);
 });
