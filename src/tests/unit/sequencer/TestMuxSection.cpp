@@ -14,6 +14,7 @@
 #include "apps/sequencer/ui/model/MuxTrackListModel.h"
 #include "apps/sequencer/ui/model/NoteTrackListModel.h"
 #include "apps/sequencer/engine/generators/RandomGenerator.h"
+#include "apps/sequencer/engine/generators/EuclideanGenerator.h"
 #include "apps/sequencer/engine/generators/SequenceBuilder.h"
 
 #include <memory>
@@ -1001,6 +1002,92 @@ UNIT_TEST("MuxSection") {
         base.setTrack(track5.noteTrack());
         list.set(base, track5, project.velMod());
         expectEqual(list.rows(), base.rows() + 2);
+        project.clear();
+    }
+
+    CASE("vel/mod randomizer: random shapes only from the 16, one layer, selected steps, one curve; euclidean; init; revert") {
+        using VM = VelModSection;
+        using L = VelModSequenceBuilder::Layer;
+        auto &project = projectARef();
+        project.clear();
+        auto &vel = project.velMod().sequence(0, 0, VM::Kind::Vel);
+        auto &mod = project.velMod().sequence(0, 0, VM::Kind::Mod);
+        auto all = [] { std::bitset<CONFIG_STEP_COUNT> b; b.set(); return b; };
+
+        // random shapes: always one of the 16, most of them show up, min / max untouched
+        std::set<int> shapes;
+        for (int seed = 1; seed <= 6; ++seed) {
+            VelModSequenceBuilder builder(vel, VM::Kind::Vel, L::Shape, 16);
+            RandomGenerator::Params params;
+            params.seed = seed;
+            params.scale = 10; // full range (default 5: the middle half, as on curve tracks)
+            auto selected = all();
+            RandomGenerator generator(builder, params, selected);
+            for (const auto &step : vel) {
+                expectTrue(step.shape() >= 0 && step.shape() < VM::ShapeCount);
+                expectEqual(step.minLevel(), 50);
+                expectEqual(step.maxLevel(), 50);
+                shapes.insert(step.shape());
+            }
+        }
+        expectTrue(shapes.size() >= 14);
+        // MOD untouched
+        for (const auto &step : mod) { expectEqual(step.shape(), VM::HighShape); expectEqual(step.maxLevel(), 0); }
+
+        // random max on steps 3 and 7 only
+        project.velMod().clear();
+        {
+            std::bitset<CONFIG_STEP_COUNT> selected;
+            selected.set(3);
+            selected.set(7);
+            VelModSequenceBuilder builder(mod, VM::Kind::Mod, L::Max, 16);
+            RandomGenerator::Params params;
+            params.seed = 9;
+            RandomGenerator generator(builder, params, selected);
+            for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+                if (i != 3 && i != 7) expectEqual(mod[i].maxLevel(), 0);
+                expectEqual(mod[i].minLevel(), 0);
+                expectEqual(mod[i].shape(), VM::HighShape);
+            }
+            expectTrue(mod[3].maxLevel() != 0 || mod[7].maxLevel() != 0);
+        }
+
+        // euclidean 4 of 16 on VEL max: accents (127) on 4 of every 16 steps, others at level 0 (1), note loop untouched
+        project.velMod().clear();
+        auto &noteSequence = project.noteSequence(0, 0);
+        noteSequence.setFirstStep(2);
+        noteSequence.setLastStep(9);
+        {
+            VelModSequenceBuilder builder(vel, VM::Kind::Vel, L::Max, 8);
+            EuclideanGenerator::Params params;
+            params.steps = 16;
+            params.beats = 4;
+            EuclideanGenerator generator(builder, params);
+            int accents = 0;
+            for (int i = 0; i < 16; ++i) {
+                expectTrue(vel[i].maxLevel() == 63 || vel[i].maxLevel() == 0);
+                accents += vel[i].maxLevel() == 63;
+            }
+            expectEqual(accents, 4);
+            expectEqual(noteSequence.firstStep(), 2);
+            expectEqual(noteSequence.lastStep(), 9);
+
+            // revert: back as before
+            builder.revert();
+            for (const auto &step : vel) expectEqual(step.maxLevel(), 50);
+        }
+
+        // init layer: only that layer back to its default
+        for (auto &step : vel) { step.setShape(5); step.setMinLevel(3); step.setMaxLevel(4); }
+        {
+            VelModSequenceBuilder builder(vel, VM::Kind::Vel, L::Min, 16);
+            builder.clearLayer();
+            for (const auto &step : vel) {
+                expectEqual(step.minLevel(), 50);
+                expectEqual(step.maxLevel(), 4);
+                expectEqual(step.shape(), 5);
+            }
+        }
         project.clear();
     }
 

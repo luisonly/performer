@@ -14,6 +14,7 @@ enum class ContextAction {
     Init,
     Copy,
     Paste,
+    Generate,
     Last
 };
 
@@ -21,6 +22,7 @@ static const ContextMenuModel::Item contextMenuItems[] = {
     { "INIT" },
     { "COPY" },
     { "PASTE" },
+    { "GEN" },
 };
 
 static const char *functionNames[] = { "SHAPE", "MIN", "MAX", nullptr, nullptr };
@@ -352,6 +354,9 @@ void VelModEditPage::contextAction(int index) {
     case ContextAction::Paste:
         pasteSequence();
         break;
+    case ContextAction::Generate:
+        generateSequence();
+        break;
     case ContextAction::Last:
         break;
     }
@@ -385,4 +390,23 @@ void VelModEditPage::copySequence() {
 void VelModEditPage::pasteSequence() {
     _model.clipBoard().pasteVelModSteps(sequence(), _stepSelection.selected());
     showMessage("STEPS PASTED");
+}
+
+void VelModEditPage::generateSequence() {
+    // the curve generators (Init Layer, Euclidean, Random) on the shown curve and function only; shapes only ever
+    // come from the 16 VEL / MOD shapes
+    _manager.pages().generatorSelect.show([this] (bool success, Generator::Mode mode) {
+        if (success) {
+            const auto &noteSequence = _project.selectedNoteSequence();
+            auto builder = _builderContainer.create<VelModSequenceBuilder>(
+                sequence(), _kind, VelModSequenceBuilder::Layer(_layer), noteSequence.lastStep() - noteSequence.firstStep() + 1);
+            if (_stepSelection.none()) {
+                _stepSelection.selectAll();
+            }
+            auto generator = Generator::execute(mode, *builder, _stepSelection.selected());
+            if (generator) {
+                _manager.pages().generator.show(generator, &_stepSelection);
+            }
+        }
+    }, false);
 }

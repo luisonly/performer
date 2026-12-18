@@ -14,13 +14,14 @@ GeneratorSelectPage::GeneratorSelectPage(PageManager &manager, PageContext &cont
     ListPage(manager, context, _listModel)
 {}
 
-void GeneratorSelectPage::show(ResultCallback callback) {
+void GeneratorSelectPage::show(ResultCallback callback, bool noteGenerators) {
     _callback = callback;
+    _noteGenerators = noteGenerators;
     ListPage::show();
 }
 
 void GeneratorSelectPage::enter() {
-    _listModel.setRangeRandomAvailable(_project.selectedTrack().trackMode() == Track::TrackMode::Note);
+    _listModel.setRangeRandomAvailable(_noteGenerators && _project.selectedTrack().trackMode() == Track::TrackMode::Note);
     setSelectedRow(std::min(selectedRow(), _listModel.rows() - 1));
 }
 

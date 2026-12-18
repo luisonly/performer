@@ -11,7 +11,8 @@ public:
     typedef std::function<void(bool, Generator::Mode)> ResultCallback;
 
     using ListPage::show;
-    void show(ResultCallback callback);
+    // noteGenerators false: note-only generators (Range Random) are not listed, e.g. on the VEL / MOD pages
+    void show(ResultCallback callback, bool noteGenerators = true);
 
     virtual void enter() override;
     virtual void exit() override;
@@ -27,5 +28,6 @@ private:
     void closeWithResult(bool result);
 
     ResultCallback _callback;
+    bool _noteGenerators = true;
     GeneratorSelectListModel _listModel;
 };

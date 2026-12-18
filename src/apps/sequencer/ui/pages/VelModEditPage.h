@@ -6,6 +6,10 @@
 
 #include "model/VelModSection.h"
 
+#include "engine/generators/SequenceBuilder.h"
+
+#include "core/utils/Container.h"
+
 // Step editor of the VEL / MOD curves of note tracks 1-4 (doc/NOTE_RANGE_RANDOM_VEL_MOD_SPEC.md part 2).
 // Reached from the note step page by pressing the selected track's button again (Note -> VEL -> MOD -> Note).
 // Works like the curve track step page: F1 shape, F2 min, F3 max, values shown as MIDI values.
@@ -49,6 +53,7 @@ private:
     void initSequence();
     void copySequence();
     void pasteSequence();
+    void generateSequence();
 
     VelModSection::Kind _kind = VelModSection::Kind::Vel;
     Layer _layer = Layer::Shape;
@@ -57,4 +62,6 @@ private:
     uint32_t _showDetailTicks = 0;
 
     StepSelection<CONFIG_STEP_COUNT> _stepSelection;
+
+    Container<VelModSequenceBuilder> _builderContainer;
 };
