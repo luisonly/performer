@@ -41,12 +41,19 @@ public:
     // Methods
     //----------------------------------------
 
-    Model();
+    // memory for the clipboard, kept outside the model so the STM32 can place it in CCM RAM (the clipboard holds a
+    // whole track, about 9.6 KB, and is never used for DMA)
+    struct ClipBoardStorage {
+        alignas(ClipBoard) uint8_t data[sizeof(ClipBoard)];
+    };
+
+    explicit Model(ClipBoardStorage &clipBoardStorage);
+    ~Model();
 
     void init();
 
 private:
     Project _project;
     Settings _settings;
-    ClipBoard _clipBoard;
+    ClipBoard &_clipBoard;
 };

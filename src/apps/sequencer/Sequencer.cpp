@@ -36,7 +36,8 @@
 // - 128kB SRAM at 0x20000000
 // - 64kB CCMRAM at 0x10000000
 // CCMRAM (core-coupled-memory) may be faster than SRAM but cannot be used for DMA transfers!
-// We use CCMRAM for all the drivers not using DMA, all tasks and some of the application objects (engine, ui).
+// We use CCMRAM for all the drivers not using DMA, all tasks and some of the application objects (engine, ui,
+// the model's clipboard).
 // This leaves most of the SRAM for the model, which needs a large contiguous block of memory.
 
 extern "C" {
@@ -78,7 +79,9 @@ static CCMRAM_BSS uint8_t midiMessagePayloadPool[32];
 
 static CCMRAM_BSS Profiler profiler;
 
-static Model model;
+// the clipboard lives in CCM RAM, the rest of the model in SRAM
+static CCMRAM_BSS Model::ClipBoardStorage clipBoardStorage;
+static Model model(clipBoardStorage);
 static CCMRAM_BSS Engine engine(model, clockTimer, adc, dac, dio, gateOutput, midi, usbMidi);
 static CCMRAM_BSS Ui ui(model, engine, lcd, blm, encoder, model.settings());
 

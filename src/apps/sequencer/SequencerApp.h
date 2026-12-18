@@ -45,12 +45,14 @@ struct SequencerApp {
     uint8_t midiMessagePayloadPool[32];
 
     // application
+    Model::ClipBoardStorage clipBoardStorage;
     Model model;
     Engine engine;
     Ui ui;
 
     SequencerApp() :
         volume(sdCard),
+        model(clipBoardStorage),
         engine(model, clockTimer, adc, dac, dio, gateOutput, midi, usbMidi),
         ui(model, engine, lcd, blm, encoder, model.settings())
     {
