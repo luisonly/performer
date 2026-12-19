@@ -26,6 +26,7 @@ set(sources
     engine/generators/Generator.cpp
     engine/generators/RandomGenerator.cpp
     engine/generators/RangeRandomGenerator.cpp
+    engine/generators/SdRandom.cpp
     engine/generators/Rhythm.cpp
     # intro
     intro/Intro.cpp
