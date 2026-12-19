@@ -3,7 +3,7 @@
 #include "Key.h"
 
 //  Project     Layout      Routing     MidiOutput  UserScale   MuxClk  MuxFrz  System
-//  SequenceEdt Sequence    Track       Song        -           MuxMidi -       Monitor
+//  SequenceEdt Sequence    Track       Song        -           MuxMidi SdRand  Monitor
 
 namespace PageKeyMap {
 
@@ -27,6 +27,8 @@ namespace PageKeyMap {
         Song            = Key::Step3,
         // page + S6 (the stochastic edit page keeps its own page + S6 "loop cleared")
         MuxMidi         = Key::Step5,
+        // page + S7 (the note / logic step pages keep their own page + S7 undo, the stochastic page its loop on/off)
+        SdRandom        = Key::Step6,
 
         System          = Key::Track7,
         Monitor         = Key::Step7,
@@ -52,6 +54,7 @@ namespace PageKeyMap {
         case Track:
         case Song:
         case MuxMidi:
+        case SdRandom:
 
         case System:
         case Monitor:

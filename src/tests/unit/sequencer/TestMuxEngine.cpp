@@ -2864,4 +2864,98 @@ UNIT_TEST("MuxEngine") {
         h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
         h.simulator->wait(10);
     }
+
+    //----------------------------------------
+    // SD Random page (doc/SD_RANDOM_SPEC.md): driven through the simulated front panel
+    //----------------------------------------
+
+    CASE("sd random page: page + S7 / T6 / T7, selection, GO, cancel, encoder confirm; note page keeps its page + S7 undo") {
+        Harness &h = harness();
+        auto &pages = h.app->ui.pages();
+        auto &project = h.project();
+        project.clear();
+        for (int track = 4; track < 8; ++track) {
+            project.setTrackMode(track, Track::TrackMode::Curve);
+        }
+        project.setTrackMode(1, Track::TrackMode::Curve);   // wrong type in slot 2
+        h.simulator->wait(20);
+        auto &note = project.track(0).noteTrack().sequence(0);
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+            note.step(i).setNote(i % 7);
+        }
+        const auto noteBefore = note;
+        const auto velBefore = project.velMod().sequence(0, 0, VelModSection::Kind::Vel);
+        const auto curve5Before = project.track(4).curveTrack().sequence(0);
+        const auto curve6Before = project.track(5).curveTrack().sequence(0);
+        auto noteChanged = [&] {
+            for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+                if (!(note.step(i) == noteBefore.step(i))) return true;
+            }
+            return false;
+        };
+        auto velChanged = [&] {
+            const auto &vel = project.velMod().sequence(0, 0, VelModSection::Kind::Vel);
+            for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+                if (vel[i].raw() != velBefore[i].raw()) return true;
+            }
+            return false;
+        };
+        auto curveChanged = [&] (int track, const CurveSequence &before) {
+            for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+                if (!(project.track(track).curveTrack().sequence(0).step(i) == before.step(i))) return true;
+            }
+            return false;
+        };
+
+        // shortcuts: S7 opens SD Random, T6 / T7 still the mux pages
+        showPage(h, PageKeyMap::SdRandom);
+        expectTrue(h.app->ui.topPage() == &pages.sdRandom);
+        showPage(h, PageKeyMap::MuxClock);
+        expectTrue(h.app->ui.topPage() == &pages.muxClock);
+        showPage(h, PageKeyMap::MuxFreeze);
+        expectTrue(h.app->ui.topPage() == &pages.muxFreeze);
+        showPage(h, PageKeyMap::SdRandom);
+        expectTrue(h.app->ui.topPage() == &pages.sdRandom);
+
+        // nothing selected: GO asks nothing
+        pressKey(h, Key::F4);
+        expectTrue(h.app->ui.topPage() == &pages.sdRandom);
+
+        // track 1 and 5 selected, track 2 (curve in slot 2) can't be; GO, then cancel with another button
+        pressKey(h, Key::Track0);
+        pressKey(h, Key::Track4);
+        pressKey(h, Key::Track1);
+        pressKey(h, Key::F4);
+        expectTrue(h.app->ui.topPage() == &pages.confirmation);
+        pressKey(h, Key::Track2);
+        expectTrue(h.app->ui.topPage() == &pages.sdRandom);
+        expectFalse(noteChanged());
+        expectFalse(velChanged());
+        expectFalse(curveChanged(4, curve5Before));
+
+        // GO, encoder press confirms: tracks 1 and 5 change (track 1's notes don't), track 6 doesn't
+        pressKey(h, Key::F4);
+        expectTrue(h.app->ui.topPage() == &pages.confirmation);
+        h.simulator->wait(350);
+        encoderButton(h, true);
+        encoderButton(h, false);
+        h.simulator->wait(10);
+        expectTrue(h.app->ui.topPage() == &pages.sdRandom);
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+            expectEqual(note.step(i).note(), noteBefore.step(i).note());
+        }
+        expectTrue(noteChanged());      // gates
+        expectTrue(velChanged());
+        expectTrue(curveChanged(4, curve5Before));
+        expectFalse(curveChanged(5, curve6Before));
+
+        // the note step page keeps page + S7 (undo)
+        project.setSelectedTrackIndex(0);
+        showPage(h, PageKeyMap::SequenceEdit);
+        expectTrue(h.app->ui.topPage() == &pages.noteSequenceEdit);
+        showPage(h, PageKeyMap::SdRandom);
+        expectTrue(h.app->ui.topPage() == &pages.noteSequenceEdit);
+        project.clear();
+        h.simulator->wait(10);
+    }
 }

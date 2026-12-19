@@ -11,7 +11,8 @@ public:
     typedef std::function<void(bool)> ResultCallback;
 
     using BasePage::show;
-    void show(const char *text, ResultCallback callback);
+    // encoderConfirms: the encoder press also answers YES and any other button cancels (SD Random)
+    void show(const char *text, ResultCallback callback, bool encoderConfirms = false);
 
     virtual void enter() override;
     virtual void exit() override;
@@ -28,4 +29,5 @@ private:
 
     const char *_text;
     ResultCallback _callback;
+    bool _encoderConfirms = false;
 };

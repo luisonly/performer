@@ -30,6 +30,7 @@ public:
         MuxClock        = PageKeyMap::MuxClock,
         MuxFreeze       = PageKeyMap::MuxFreeze,
         MuxMidi         = PageKeyMap::MuxMidi,
+        SdRandom        = PageKeyMap::SdRandom,
         Monitor         = PageKeyMap::Monitor,
         System          = PageKeyMap::System,
 

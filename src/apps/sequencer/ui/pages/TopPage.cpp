@@ -216,6 +216,9 @@ void TopPage::setMode(Mode mode) {
     case Mode::MuxMidi:
         setMainPage(pages.muxMidi);
         break;
+    case Mode::SdRandom:
+        setMainPage(pages.sdRandom);
+        break;
     case Mode::Monitor:
         setMainPage(pages.monitor);
         break;

@@ -14,9 +14,10 @@ ConfirmationPage::ConfirmationPage(PageManager &manager, PageContext &context) :
     BasePage(manager, context)
 {}
 
-void ConfirmationPage::show(const char *text, ResultCallback callback) {
+void ConfirmationPage::show(const char *text, ResultCallback callback, bool encoderConfirms) {
     _text = text;
     _callback = callback;
+    _encoderConfirms = encoderConfirms;
     BasePage::show();
 }
 
@@ -42,6 +43,18 @@ void ConfirmationPage::updateLeds(Leds &leds) {
 
 void ConfirmationPage::keyPress(KeyPressEvent &event) {
     const auto &key = event.key();
+
+    if (_encoderConfirms) {
+        if (key.isEncoder()) {
+            closeWithResult(true);
+        } else if (key.isFunction() && Function(key.function()) == Function::Yes) {
+            closeWithResult(true);
+        } else if (!key.isShift() && !key.isPage()) {
+            closeWithResult(false);
+        }
+        event.consume();
+        return;
+    }
 
     if (key.isFunction()) {
         switch (Function(key.function())) {
