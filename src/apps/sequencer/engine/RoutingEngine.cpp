@@ -11,6 +11,7 @@ static_assert(int(MidiPort::UsbMidi) == int(Types::MidiPort::UsbMidi), "invalid 
 
 RoutingEngine::RoutingEngine(Engine &engine, Model &model) :
     _engine(engine),
+    _project(model.project()),
     _routing(model.project().routing())
 {}
 
@@ -166,6 +167,14 @@ void RoutingEngine::updateSinks() {
                 }
             } else if (target == Routing::Target::MuxFreeze) {
                 muxFreeze |= this->muxFreeze(routeIndex, route);
+            } else if (target == Routing::Target::MuxDiv) {
+                // the selected tracks' mux div, stored value kept (overlapping routes are rejected by the routing page)
+                int muxDiv = muxDivValue(routeIndex, route);
+                for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
+                    if (route.tracks() & (1 << trackIndex)) {
+                        _project.track(trackIndex).setMuxDiv(muxDiv, true);
+                    }
+                }
             } else if (Routing::isEngineTarget(target)) {
                 writeEngineTarget(target, value);
             } else {
@@ -205,6 +214,21 @@ int RoutingEngine::muxClockValue(int routeIndex, const Routing::Route &route) {
         return current;
     }
     routeState.muxClockValue = valueForRate(rate);
+    return routeState.muxClockValue;
+}
+
+int RoutingEngine::muxDivValue(int routeIndex, const Routing::Route &route) {
+    auto &routeState = _routeStates[routeIndex];
+
+    // linear between min and max (min may be above max), rounded, with hysteresis
+    float min = Routing::muxDivValue(route.min());
+    float max = Routing::muxDivValue(route.max());
+    float value = min + _sourceValues[routeIndex] * (max - min);
+    int current = routeState.muxClockValue;
+    if (current > 0 && std::abs(value - current) <= 0.5f + MuxDivHysteresis) {
+        return current;
+    }
+    routeState.muxClockValue = clamp(int(std::round(value)), Track::MuxDivMin, Track::MuxDivMax);
     return routeState.muxClockValue;
 }
 

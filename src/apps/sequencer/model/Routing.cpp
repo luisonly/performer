@@ -357,6 +357,8 @@ static const TargetInfo targetInfos[int(Routing::Target::Last)] = {
     // freeze threshold in 0.1 V, default 1.0 V
     [int(Routing::Target::MuxClock)]                        = { 1,      96,     4,      32,     1       },
     [int(Routing::Target::MuxFreeze)]                       = { 0,      50,     10,     50,     10      },
+    // Mux Div 1 - 16, defaults min 1, max 4
+    [int(Routing::Target::MuxDiv)]                          = { 1,      16,     1,      4,      4       },
 };
 
 float Routing::normalizeTargetValue(Routing::Target target, float value) {
@@ -401,6 +403,10 @@ int Routing::muxClockValue(float normalized) {
 
 float Routing::muxClockNormalized(int clockValue) {
     return normalizeTargetValue(Target::MuxClock, float(MuxClockSequence::MaxValue) / clamp(clockValue, MuxClockSequence::MinValue, MuxClockSequence::MaxValue));
+}
+
+float Routing::muxDivValue(float normalized) {
+    return denormalizeTargetValue(Target::MuxDiv, normalized);
 }
 
 float Routing::muxFreezeThreshold(float normalized) {

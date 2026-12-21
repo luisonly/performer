@@ -92,6 +92,10 @@ public:
         MuxFreeze,
         MuxLast = MuxFreeze,
 
+        // per track: overrides the Mux Div of the selected tracks (doc/STUTTER_LOOP_SPEC.md, 6). Not a mux section
+        // target: it also works in MuxSlave
+        MuxDiv,
+
         Last,
     };
 
@@ -147,6 +151,7 @@ public:
         case Target::LengthModifier:            return "Length Mod";
         case Target::MuxClock:                  return "Mux Clock";
         case Target::MuxFreeze:                 return "Mux Freeze";
+        case Target::MuxDiv:                    return "Mux Div";
 
         case Target::Last:                      break;
         }
@@ -203,6 +208,7 @@ public:
         case Target::CurveMax:                  return 40;
         case Target::MuxClock:                  return 41;
         case Target::MuxFreeze:                 return 42;
+        case Target::MuxDiv:                    return 43;
 
         case Target::Last:                      break;
         }
@@ -239,10 +245,15 @@ public:
     static int muxClockValue(float normalized);
     static float muxClockNormalized(int clockValue);
     static float muxFreezeThreshold(float normalized);
+    // Mux Div: min / max in mux div units (1 - 16)
+    static float muxDivValue(float normalized);
 
     static bool isPerTrackTarget(Target target) {
-        return isPlayStateTarget(target) || isTrackTarget(target) || isSequenceTarget(target);
+        return isPlayStateTarget(target) || isTrackTarget(target) || isSequenceTarget(target) || target == Target::MuxDiv;
     }
+
+    // Mux Div: min / max may be inverted (min > max), the value is linear between them
+    static bool allowsInvertedRange(Target target) { return target == Target::MuxDiv; }
 
     enum class Source : uint8_t {
         None,
@@ -488,7 +499,7 @@ public:
         float min() const { return _min; }
         void setMin(float min) {
             _min = clamp(min, 0.f, 1.f);
-            if (max() < _min) {
+            if (max() < _min && !allowsInvertedRange(_target)) {
                 setMax(_min);
             }
         }
@@ -506,7 +517,7 @@ public:
         float max() const { return _max; }
         void setMax(float max) {
             _max = clamp(max, 0.f, 1.f);
-            if (min() > _max) {
+            if (min() > _max && !allowsInvertedRange(_target)) {
                 setMin(_max);
             }
         }

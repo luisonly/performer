@@ -149,6 +149,9 @@ enum ProjectVersion {
     // added MuxMidiConfig loop base notes (send / receive)
     Version50 = 50,
 
+    // added Routing::Target::MuxDiv (new serialized target id only)
+    Version51 = 51,
+
 
     // automatically derive latest version
     Last,

@@ -105,7 +105,7 @@ void Track::write(VersionedSerializedWriter &writer) const {
     writer.writeEnum(_trackMode, trackModeSerialize);
     writer.write(_linkTrack);
     writer.write(_clockSource);
-    writer.write(_muxDiv);
+    writer.write(_muxDiv.base);
 
     switch (_trackMode) {
     case TrackMode::Note:
@@ -138,12 +138,12 @@ void Track::read(VersionedSerializedReader &reader) {
     // projects saved before the mux section existed load with every track on its own clock, so they sound the same
     if (reader.dataVersion() < ProjectVersion::Version40) {
         _clockSource = ClockSource::Track;
-        _muxDiv = 1;
+        setMuxDiv(1);
     } else {
         reader.read(_clockSource);
-        reader.read(_muxDiv);
+        reader.read(_muxDiv.base);
         setClockSource(_clockSource);
-        setMuxDiv(_muxDiv);
+        setMuxDiv(_muxDiv.base);
     }
 
     initContainer();

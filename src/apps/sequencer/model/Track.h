@@ -147,16 +147,20 @@ public:
 
     // muxDiv (multiplier applied to the mux clock value)
 
-    int muxDiv() const { return _muxDiv; }
-    void setMuxDiv(int muxDiv) {
-        _muxDiv = clamp(muxDiv, MuxDivMin, MuxDivMax);
+    // a Mux Div route (doc/STUTTER_LOOP_SPEC.md, 6) overrides it while it exists, the stored value is kept
+    int muxDiv() const { return _muxDiv.get(Routing::isRouted(Routing::Target::MuxDiv, _trackIndex)); }
+    void setMuxDiv(int muxDiv, bool routed = false) {
+        _muxDiv.set(clamp(muxDiv, MuxDivMin, MuxDivMax), routed);
     }
 
     void editMuxDiv(int value, bool shift) {
-        setMuxDiv(muxDiv() + value);
+        if (!Routing::isRouted(Routing::Target::MuxDiv, _trackIndex)) {
+            setMuxDiv(muxDiv() + value);
+        }
     }
 
     void printMuxDiv(StringBuilder &str) const {
+        Routing::printRouted(str, Routing::Target::MuxDiv, _trackIndex);
         str("%d", muxDiv());
     }
 
@@ -232,7 +236,7 @@ private:
     TrackMode _trackMode;
     int8_t _linkTrack;
     ClockSource _clockSource;
-    uint8_t _muxDiv;
+    Routable<uint8_t> _muxDiv;
 
     Container<NoteTrack, CurveTrack, MidiCvTrack, StochasticTrack, LogicTrack, ArpTrack> _container;
     union {

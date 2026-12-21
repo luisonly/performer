@@ -3682,4 +3682,102 @@ UNIT_TEST("MuxEngine") {
         h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
         h.simulator->wait(10);
     }
+
+    // doc/STUTTER_LOOP_SPEC.md, 6: Mux Div routing target
+    CASE("CV -> Mux Div: overrides the selected tracks' mux div, linear min..max, hysteresis, inverted, removed") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        for (int t = 0; t < 3; ++t) h.project().track(t).setMuxDiv(2);
+        auto &route = muxRoute(h, 0, Routing::Target::MuxDiv, 0);
+        route.setTracks(0x3);
+        // volts for a mux div value with the default range 1 - 4 over 0 - 5 V
+        auto volts = [] (float muxDiv) { return (muxDiv - 1.f) * 5.f / 3.f; };
+
+        setCv(h, 0, 0.f);
+        expectEqual(h.project().track(0).muxDiv(), 1);
+        expectEqual(h.project().track(1).muxDiv(), 1);
+        expectEqual(h.project().track(2).muxDiv(), 2);
+        setCv(h, 0, 5.f);
+        expectEqual(h.project().track(0).muxDiv(), 4);
+        setCv(h, 0, volts(2.f));
+        expectEqual(h.project().track(0).muxDiv(), 2);
+        // a value just past the middle keeps 2, past the band 3
+        setCv(h, 0, volts(2.6f));
+        expectEqual(h.project().track(0).muxDiv(), 2);
+        setCv(h, 0, volts(2.75f));
+        expectEqual(h.project().track(0).muxDiv(), 3);
+        setCv(h, 0, volts(2.45f));
+        expectEqual(h.project().track(0).muxDiv(), 3);
+        setCv(h, 0, volts(2.3f));
+        expectEqual(h.project().track(0).muxDiv(), 2);
+
+        // the track steps at the routed rate at once: mux div 4 = 192 ticks
+        setCv(h, 0, 5.f);
+        GateRecorder r { 0 };
+        h.run(48 * 17, [&] (uint32_t tick) { r.observe(h, tick); });
+        expectTrue(r.rises.size() >= 4);
+        for (auto i : intervals(r.rises)) expectEqual(i, 192u);
+
+        // editing a routed mux div does nothing, the routed value shows with the routed marker
+        h.project().track(0).editMuxDiv(1, false);
+        expectEqual(h.project().track(0).muxDiv(), 4);
+        FixedStringBuilder<8> str;
+        h.project().track(0).printMuxDiv(str);
+        expectEqual((const char *)str, "\x1a" "4");
+
+        // inverted: min 4, max 1
+        route.setMin((4.f - 1.f) / 15.f);
+        route.setMax(0.f);
+        expectTrue(route.min() > route.max());
+        setCv(h, 0, 0.f);
+        expectEqual(h.project().track(0).muxDiv(), 4);
+        setCv(h, 0, 5.f);
+        expectEqual(h.project().track(0).muxDiv(), 1);
+
+        // a second Mux Div route on an overlapping track is rejected by the routing page
+        Routing::Route other;
+        other.setTarget(Routing::Target::MuxDiv);
+        other.setSource(Routing::Source::CvIn2);
+        other.setTracks(0x2);
+        expectEqual(h.project().routing().checkRouteConflict(other, h.project().routing().route(1)), 0);
+        other.setTracks(0x4);
+        expectEqual(h.project().routing().checkRouteConflict(other, h.project().routing().route(1)), -1);
+
+        // route removed: the stored mux div again, saved value untouched
+        route.clear();
+        h.simulator->wait(20);
+        expectEqual(h.project().track(0).muxDiv(), 2);
+        expectEqual(h.project().track(1).muxDiv(), 2);
+        resetCv(h);
+    }
+
+    CASE("CV -> Mux Div: works in MuxSlave on the received pulses") {
+        Harness &h = midiHarness();
+        h.run(48 * 16, [] (uint32_t) {});
+        auto feed = h.midi.events;
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        auto &route = muxRoute(h, 0, Routing::Target::MuxDiv, 0);
+        route.setTracks(0x1);
+        setCv(h, 0, 5.f);
+        expectEqual(h.project().track(0).muxDiv(), 4);
+        std::vector<int> steps;
+        int last = -2;
+        h.runSlave(feed, 48 * 16, [&] (uint32_t) {
+            int step = h.trackEngine(0).as<NoteTrackEngine>().currentStep();
+            if (step != last) steps.push_back(step);
+            last = step;
+        });
+        printf("slave mux div 4 steps:");
+        for (int x : steps) printf(" %d", x);
+        printf("\n");
+        // 16 pulses, a step every 4
+        std::vector<int> played;
+        for (int x : steps) if (x >= 0) played.push_back(x);
+        expectTrue(played.size() >= 4 && played.size() <= 5);
+        for (size_t i = 0; i < played.size(); ++i) expectEqual(played[i], int(i));
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        resetCv(h);
+    }
 }

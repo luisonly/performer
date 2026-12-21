@@ -17,6 +17,7 @@
 #include "apps/sequencer/engine/generators/EuclideanGenerator.h"
 #include "apps/sequencer/engine/generators/SequenceBuilder.h"
 
+#include <cmath>
 #include <memory>
 #include <set>
 #include <string>
@@ -1239,5 +1240,32 @@ UNIT_TEST("MuxSection") {
         expectEqual(report.count, 1);
         expectEqual((const char *)report.first, "LoopNote");
         project.clear();
+    }
+
+    CASE("route target Mux Div: per track, defaults 1 / 4, inverted range kept, round trip") {
+        Routing::Route route;
+        route.setTarget(Routing::Target::MuxDiv);
+        expectTrue(Routing::isPerTrackTarget(Routing::Target::MuxDiv));
+        expectFalse(Routing::isMuxTarget(Routing::Target::MuxDiv));
+        expectEqual(int(std::round(Routing::muxDivValue(route.min()))), 1);
+        expectEqual(int(std::round(Routing::muxDivValue(route.max()))), 4);
+        route.setTracks(0x5);
+        route.setSource(Routing::Source::CvIn3);
+        route.setMax(0.f);
+        route.setMin(1.f);
+        expectEqual(int(std::round(Routing::muxDivValue(route.min()))), 16);
+        expectEqual(int(std::round(Routing::muxDivValue(route.max()))), 1);
+
+        std::vector<uint8_t> buffer(256);
+        MemoryWriter memoryWriter(buffer.data(), buffer.size());
+        VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+        route.write(writer);
+        MemoryReader memoryReader(buffer.data(), buffer.size());
+        VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+        Routing::Route b;
+        b.read(reader);
+        expectTrue(b.target() == Routing::Target::MuxDiv);
+        expectEqual(int(b.tracks()), 0x5);
+        expectTrue(b.min() > b.max());
     }
 }
