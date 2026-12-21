@@ -182,6 +182,8 @@ void MuxMidiConfig::clear() {
     }
     _outLoopBaseNote = DefaultLoopBaseNote;
     _inLoopBaseNote = DefaultLoopBaseNote;
+    _extMuxIn = false;
+    _extFreezeToMux = false;
     clearOcta();
 }
 
@@ -216,6 +218,8 @@ void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(_octaOutRelease);
     writer.write(_outLoopBaseNote);
     writer.write(_inLoopBaseNote);
+    writer.write(_extMuxIn);
+    writer.write(_extFreezeToMux);
 }
 
 void MuxMidiConfig::read(VersionedSerializedReader &reader) {
@@ -256,6 +260,14 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     } else {
         _outLoopBaseNote = DefaultLoopBaseNote;
         _inLoopBaseNote = DefaultLoopBaseNote;
+    }
+    // ext mux in added in Version52, older projects load both off
+    if (reader.dataVersion() >= ProjectVersion::Version52) {
+        reader.read(_extMuxIn);
+        reader.read(_extFreezeToMux);
+    } else {
+        _extMuxIn = false;
+        _extFreezeToMux = false;
     }
 
     // sanitize

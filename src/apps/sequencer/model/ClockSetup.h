@@ -74,9 +74,11 @@ public:
     };
 
     // what drives CLK OUT / RST OUT (doc/MUX_CLOCK_OUTPUT_SPEC.md): the mux section or the master clock
+    // MuxExt (doc/STUTTER_LOOP_SPEC.md, 7.4): the mux notes received with Ext Mux In
     enum class ClockOutputSource : uint8_t {
         Mux = 0,
         Master,
+        MuxExt,
         Last
     };
 
@@ -84,6 +86,7 @@ public:
         switch (source) {
         case ClockOutputSource::Mux:    return "Mux";
         case ClockOutputSource::Master: return "Master";
+        case ClockOutputSource::MuxExt: return "Mux Ext";
         case ClockOutputSource::Last:   break;
         }
         return nullptr;
@@ -242,7 +245,7 @@ public:
         }
     }
 
-    bool clockOutputFromMux() const { return _clockOutputSource == ClockOutputSource::Mux; }
+    bool clockOutputFromMux() const { return _clockOutputSource == ClockOutputSource::Mux || _clockOutputSource == ClockOutputSource::MuxExt; }
 
     void editClockOutputSource(int value, int shift) {
         setClockOutputSource(ModelUtils::adjustedEnum(clockOutputSource(), value));

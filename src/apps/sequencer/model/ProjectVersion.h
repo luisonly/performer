@@ -152,6 +152,9 @@ enum ProjectVersion {
     // added Routing::Target::MuxDiv (new serialized target id only)
     Version51 = 51,
 
+    // added Track::ClockSource::MuxExt, ClockSetup::ClockOutputSource::MuxExt, MuxMidiConfig ext mux in / ext freeze
+    Version52 = 52,
+
 
     // automatically derive latest version
     Last,

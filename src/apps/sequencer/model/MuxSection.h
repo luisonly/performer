@@ -360,6 +360,23 @@ public:
     void editInLoopBaseNote(int value, bool shift) { setInLoopBaseNote(inLoopBaseNote() + value * (shift ? 12 : 1)); }
     void printInLoopBaseNote(StringBuilder &str) const { printNote(str, inLoopBaseNote()); }
 
+    // ext mux in (doc/STUTTER_LOOP_SPEC.md, 7): in Master / Slave mode the received notes drive the Mux Ext tracks
+    bool extMuxIn() const { return _extMuxIn; }
+    void setExtMuxIn(bool on) { _extMuxIn = on; }
+    void editExtMuxIn(int value, bool shift) { setExtMuxIn(value > 0); }
+    void printExtMuxIn(StringBuilder &str) const { str(_extMuxIn ? "On" : "Off"); }
+
+    // the received freeze (and loop length) also freezes the unit's own (internal) mux tracks
+    bool extFreezeToMux() const { return _extFreezeToMux; }
+    void setExtFreezeToMux(bool on) { _extFreezeToMux = on; }
+    void editExtFreezeToMux(int value, bool shift) { setExtFreezeToMux(value > 0); }
+    void printExtFreezeToMux(StringBuilder &str) const { str(_extFreezeToMux ? "On" : "Off"); }
+
+    // ext mux in and mux midi out on the same channel and overlapping ports: the unit would hear its own notes
+    bool extEchoRisk() const {
+        return _extMuxIn && _sendEnabled && _inChannel == _outChannel && portsOverlap(_inPort, _outPort);
+    }
+
     // loop length (1-8) of a received note on the receive channel, 0 if it is not a loop note (control notes win)
     int inLoopLength(int note) const {
         if (inControl(note) != ControlCount) {
@@ -470,6 +487,8 @@ private:
 
     uint8_t _outLoopBaseNote;
     uint8_t _inLoopBaseNote;
+    bool _extMuxIn;
+    bool _extFreezeToMux;
 
     bool _sendEnabled;
     Port _outPort;

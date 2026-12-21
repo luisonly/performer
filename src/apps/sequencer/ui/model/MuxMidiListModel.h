@@ -26,6 +26,8 @@ public:
         InResetNote,
         InFreezeNote,
         InLoopNote,
+        ExtMuxIn,
+        ExtFreezeToMux,
         // octa freeze (doc/OCTA_FREEZE_SPEC.md), CC 48 shown in the header
         OctaInEnabled,
         OctaInPort,
@@ -42,7 +44,7 @@ public:
     };
 
     static bool isSendItem(int row) { return row <= OutLoopNote; }
-    static bool isReceiveItem(int row) { return row >= InPort && row <= InLoopNote; }
+    static bool isReceiveItem(int row) { return row >= InPort && row <= ExtFreezeToMux; }
     static bool isOctaItem(int row) { return row >= OctaInEnabled && row <= OctaOutRelease; }
 
     // Conflicts with other MIDI users:
@@ -53,6 +55,7 @@ public:
     // - octa out (when on): MIDI outputs sending CC 48 on the octa out port and channel
     // - octa in and out on the same channel and port: a CC sent back could loop
     // - a clock / reset / freeze note inside the loop note range (base .. base + 7)
+    // - ext mux in and mux midi out on the same channel and port: the unit would hear its own notes
     struct ConflictReport {
         int count = 0;
         FixedStringBuilder<16> first;
@@ -187,6 +190,10 @@ public:
             report.add("LoopNote", -1);
         }
 
+        if (midi.extEchoRisk()) {
+            report.add("ExtEcho", -1);
+        }
+
         return report;
     }
 
@@ -229,6 +236,8 @@ public:
         case InResetNote:   midi.editInNote(MuxMidiConfig::Reset, value, shift); break;
         case InFreezeNote:  midi.editInNote(MuxMidiConfig::Freeze, value, shift); break;
         case InLoopNote:    midi.editInLoopBaseNote(value, shift); break;
+        case ExtMuxIn:      midi.editExtMuxIn(value, shift); break;
+        case ExtFreezeToMux:midi.editExtFreezeToMux(value, shift); break;
         case OctaInEnabled: midi.editOctaInEnabled(value, shift); break;
         case OctaInPort:    midi.editOctaInPort(value, shift); break;
         case OctaInChannel: midi.editOctaInChannel(value, shift); break;
@@ -246,6 +255,8 @@ public:
     virtual int indexedCount(int row) const override {
         switch (Item(row)) {
         case SendEnabled:
+        case ExtMuxIn:
+        case ExtFreezeToMux:
         case OctaInEnabled:
         case OctaOutEnabled:return 2;
         case OutPort:
@@ -265,6 +276,8 @@ public:
         const auto &midi = this->midi();
         switch (Item(row)) {
         case SendEnabled:   return midi.sendEnabled() ? 1 : 0;
+        case ExtMuxIn:      return midi.extMuxIn() ? 1 : 0;
+        case ExtFreezeToMux:return midi.extFreezeToMux() ? 1 : 0;
         case OutPort:       return int(midi.outPort());
         case InPort:        return int(midi.inPort());
         case OutChannel:    return midi.outChannel();
@@ -287,6 +300,8 @@ public:
         auto &midi = this->midi();
         switch (Item(row)) {
         case SendEnabled:   midi.setSendEnabled(index == 1); break;
+        case ExtMuxIn:      midi.setExtMuxIn(index == 1); break;
+        case ExtFreezeToMux:midi.setExtFreezeToMux(index == 1); break;
         case OutPort:       midi.setOutPort(MuxMidiConfig::Port(index)); break;
         case InPort:        midi.setInPort(MuxMidiConfig::Port(index)); break;
         case OutChannel:    midi.setOutChannel(index); break;
@@ -321,6 +336,8 @@ private:
         case InResetNote:   return "In Reset";
         case InFreezeNote:  return "In Freeze";
         case InLoopNote:    return "In Loop Base";
+        case ExtMuxIn:      return "Ext Mux In";
+        case ExtFreezeToMux:return "Ext Frz to Mux";
         case OctaInEnabled: return "Octa In";
         case OctaInPort:    return "Octa In Port";
         case OctaInChannel: return "Octa In Ch";
@@ -352,6 +369,8 @@ private:
         case InResetNote:   midi.printInNote(MuxMidiConfig::Reset, str); break;
         case InFreezeNote:  midi.printInNote(MuxMidiConfig::Freeze, str); break;
         case InLoopNote:    midi.printInLoopBaseNote(str); break;
+        case ExtMuxIn:      midi.printExtMuxIn(str); break;
+        case ExtFreezeToMux:midi.printExtFreezeToMux(str); break;
         case OctaInEnabled: midi.printOctaInEnabled(str); break;
         case OctaInPort:    midi.printOctaInPort(str); break;
         case OctaInChannel: midi.printOctaInChannel(str); break;

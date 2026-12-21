@@ -2,11 +2,16 @@
 
 #include "Engine.h"
 
+bool TrackEngine::usesRemoteMux() const {
+    return usesMuxClock() && (_engine.muxEngine().remote() || usesExtMux());
+}
+
 TrackEngine::MuxStep TrackEngine::muxTick() {
     const auto &muxEngine = _engine.muxEngine();
-    _muxInterval = muxEngine.interval(_track.muxDiv());
+    bool remoteTrack = usesRemoteMux();
+    _muxInterval = muxEngine.interval(_track.muxDiv(), remoteTrack);
 
-    if (muxEngine.remote()) {
+    if (remoteTrack) {
         // MuxSlave: a step every mux div received pulses, the first pulse after a (re)start plays the first step
         ++_muxCounter;
         if (!muxEngine.remotePulse()) {
@@ -19,7 +24,7 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
         _muxCounter = 0;
         _muxStarted = true;
         ++_muxSteps;
-        return muxEngine.frozen() ? MuxStep::Hold : MuxStep::Advance;
+        return muxEngine.trackFrozen(true) ? MuxStep::Hold : MuxStep::Advance;
     }
 
     if (_muxStarted && ++_muxCounter < _muxInterval) {
@@ -29,19 +34,19 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
     _muxCounter = 0;
     _muxStarted = true;
     ++_muxSteps;
-    return muxEngine.frozen() ? MuxStep::Hold : MuxStep::Advance;
+    return muxEngine.trackFrozen(false) ? MuxStep::Hold : MuxStep::Advance;
 }
 
 bool TrackEngine::muxFrozen() const {
-    return _engine.muxEngine().frozen();
+    return _engine.muxEngine().trackFrozen(usesRemoteMux());
 }
 
 int TrackEngine::muxLoopLength() const {
-    return _engine.muxEngine().loopLength();
+    return _engine.muxEngine().trackLoopLength(usesRemoteMux());
 }
 
 TrackEngine::LoopStep TrackEngine::muxLoopHold(SequenceState &state, int loopLength, bool canStart, uint8_t stageRepeat) {
-    uint32_t generation = _engine.muxEngine().loopGeneration();
+    uint32_t generation = _engine.muxEngine().trackLoopGeneration(usesRemoteMux());
     loopLength = clamp(loopLength, 1, LoopHistorySize);
 
     if (!_loop.active) {

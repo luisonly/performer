@@ -42,7 +42,7 @@ void MuxEngine::stop() {
     _startPending = false;
     _clockOutputTicks = 0;
     _resetOutputTicks = 0;
-    if (remote()) {
+    if (receiving()) {
         releaseRemote();
     }
 }
@@ -52,6 +52,7 @@ bool MuxEngine::tick(uint32_t tick) {
         // local mux section bypassed, nothing is sent
         allNotesOff();
         bool reset = tickRemote(tick);
+        _extReset = reset;
         updateLoopGeneration();
         // clock outputs follow the received notes, pulse width capped by the time between the last two clock notes
         bool start = _startPending;
@@ -85,12 +86,25 @@ bool MuxEngine::tick(uint32_t tick) {
         _pulseStarted = false;
     }
 
+    // ext mux in: the received notes, for the Mux Ext tracks (their reset is separate from the mux reset measure)
+    if (extIn()) {
+        _extReset = tickRemote(tick);
+    } else {
+        _extReset = false;
+        _remotePulse = false;
+    }
+
     updateLoopGeneration();
     tickMidi(muxReset);
 
     bool start = _startPending;
     _startPending = false;
-    tickOutputs(muxReset || start, _pulse, frozen(), uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit);
+    if (_model.project().clockSetup().clockOutputSource() == ClockSetup::ClockOutputSource::MuxExt) {
+        // CLK OUT / RST OUT follow the received notes
+        tickOutputs(_extReset || start, _remotePulse, extFrozen(), _remoteLastPulseValid ? _remotePeriod : 0);
+    } else {
+        tickOutputs(muxReset || start, _pulse, frozen(), uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit);
+    }
     tickOctaOut(frozen());
 
     return muxReset;
@@ -143,19 +157,22 @@ int MuxEngine::loopLength() const {
     if (sequenceFrozen()) {
         return _seqRun.loop;
     }
+    if (extFreezeToMuxActive()) {
+        return _remoteLoopLength;
+    }
     return 1;
 }
 
 void MuxEngine::updateLoopGeneration() const {
-    bool frozen = this->frozen();
-    int length = loopLength();
-    uint32_t runId = _seqRun.id + _remoteLoopId;
-    if (frozen && (!_loopLastFrozen || length != _loopLastLength || runId != _loopLastRunId)) {
-        ++_loopGeneration;
-    }
-    _loopLastFrozen = frozen;
-    _loopLastLength = length;
-    _loopLastRunId = runId;
+    // internal: a received loop note starts a new loop only where the received freeze applies
+    bool receivedApplies = remote() || extFreezeToMuxActive();
+    _localLoopGeneration.update(frozen(), loopLength(), _seqRun.id + (receivedApplies ? _remoteLoopId : 0));
+    _extLoopGeneration.update(extFrozen(), extFrozen() ? _remoteLoopLength : 1, _remoteLoopId);
+}
+
+uint32_t MuxEngine::trackLoopGeneration(bool remoteTrack) const {
+    updateLoopGeneration();
+    return (remote() || !remoteTrack) ? _localLoopGeneration.generation : _extLoopGeneration.generation;
 }
 
 bool MuxEngine::sequenceStepLit() const {
@@ -218,10 +235,14 @@ int MuxEngine::clockValue() const {
 }
 
 bool MuxEngine::frozen() const {
-    return frozen(true);
+    return localFrozen(true, true);
 }
 
 bool MuxEngine::frozen(bool includeOcta) const {
+    return localFrozen(includeOcta, true);
+}
+
+bool MuxEngine::localFrozen(bool includeOcta, bool includeExt) const {
     bool octa = includeOcta && octaFreezeIn();
     if (remote()) {
         // the last freeze state received, applied while clock notes arrive; manual and octa freeze on top
@@ -230,6 +251,10 @@ bool MuxEngine::frozen(bool includeOcta) const {
     // a Mux Freeze route above its threshold, manual freeze, live stutter or octa freeze in forces freeze, ignoring
     // the freeze probability
     if (_routeFreeze || _manualFreeze || _stutter > 0 || octa) {
+        return true;
+    }
+    // ext freeze to mux tracks (doc/STUTTER_LOOP_SPEC.md, 7.2): the received freeze is one more source
+    if (includeExt && extFreezeToMuxActive()) {
         return true;
     }
     return sequenceFrozen();
@@ -267,7 +292,8 @@ void MuxEngine::tickMidi(bool muxReset) {
     }
     _pulse = pulse;
 
-    bool frozen = this->frozen();
+    // only the unit's own freeze is sent, never the received one (ext freeze to mux tracks)
+    bool frozen = localFrozen(true, false);
     bool freezeChanged = frozen != _lastFrozen;
     _lastFrozen = frozen;
 
@@ -480,7 +506,7 @@ bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
     if (receiveOcta(port, message)) {
         return true;
     }
-    if (!remote() || !(message.isNoteOn() || message.isNoteOff())) {
+    if (!receiving() || !(message.isNoteOn() || message.isNoteOff())) {
         return false;
     }
 
@@ -520,6 +546,11 @@ bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
             _remoteTimedOut = false;
             // pulses only count while the local transport runs (started by MIDI start)
             if (!running) {
+                // ext mux in (Master / Slave mode): the unit's own transport decides, nothing resumes it
+                if (!remote()) {
+                    ++_stats.clockOnsStopped;
+                    break;
+                }
                 // stopped (a lost start, a stray or damaged stop byte) while the master is still sending clock
                 // notes: continue, so the slave can never stay stopped. Positions are kept, the next mux reset
                 // lines the tracks up with the master again.
@@ -590,9 +621,9 @@ void MuxEngine::update(float dt) {
     }
     _octaIgnoreTime = std::max(0.f, _octaIgnoreTime - dt);
 
-    if (!remote()) {
+    if (!receiving()) {
         if (!_remoteTimedOut || _remoteFrozen) {
-            // left MuxSlave mode: drop the remote state
+            // left MuxSlave mode / ext mux in switched off: drop the remote state
             releaseRemote();
             resetRemote();
         }

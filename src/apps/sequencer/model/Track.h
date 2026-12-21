@@ -58,9 +58,12 @@ public:
         return nullptr;
     }
 
+    // MuxExt (doc/STUTTER_LOOP_SPEC.md, 7): the clock, freeze, loop and reset notes received from another unit's mux
+    // section (Mux MIDI -> Ext Mux In), in Master / Slave mode. In MuxSlave, Mux and MuxExt tracks both follow them.
     enum class ClockSource : uint8_t {
         Mux,
         Track,
+        MuxExt,
         Last
     };
 
@@ -68,6 +71,7 @@ public:
         switch (clockSource) {
         case ClockSource::Mux:   return "Mux";
         case ClockSource::Track: return "Track";
+        case ClockSource::MuxExt:return "Mux Ext";
         case ClockSource::Last:  break;
         }
         return nullptr;
@@ -142,7 +146,11 @@ public:
 
     // follows the mux section (MIDI/CV tracks are not step based and never follow)
     bool followsMux() const {
-        return _clockSource == ClockSource::Mux && _trackMode != TrackMode::MidiCv;
+        return (_clockSource == ClockSource::Mux || _clockSource == ClockSource::MuxExt) && _trackMode != TrackMode::MidiCv;
+    }
+    // follows the received mux notes (Mux Ext) instead of the unit's own mux section (outside MuxSlave)
+    bool followsMuxExt() const {
+        return _clockSource == ClockSource::MuxExt && _trackMode != TrackMode::MidiCv;
     }
 
     // muxDiv (multiplier applied to the mux clock value)

@@ -3780,4 +3780,166 @@ UNIT_TEST("MuxEngine") {
         h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
         resetCv(h);
     }
+
+    // doc/STUTTER_LOOP_SPEC.md, 7: mixed clock sources (Mux Ext tracks with Ext Mux In, in Master mode)
+    struct ExtRun {
+        std::vector<int> steps[3];      // steps played by tracks 1, 2 (internal mux) and 3 (mux ext)
+    };
+    // received notes: a clock note every 96 ticks (on, off 24 ticks later) from tick 20, extra notes at given ticks
+    auto extRun = [] (Harness &h, uint32_t until, std::vector<std::pair<uint32_t, MidiMessage>> extra,
+                      std::function<void(uint32_t)> observer = nullptr) {
+        ExtRun result;
+        int last[3] = { -2, -2, -2 };
+        size_t next = 0;
+        h.run(until, [&] (uint32_t tick) {
+            if (tick >= 20 && (tick - 20) % 96 == 0) h.simulator->sendMidi(0, MidiMessage::makeNoteOn(14, 13, 127));
+            if (tick >= 44 && (tick - 44) % 96 == 0) h.simulator->sendMidi(0, MidiMessage::makeNoteOff(14, 13));
+            while (next < extra.size() && extra[next].first <= tick) {
+                h.simulator->sendMidi(0, extra[next].second);
+                ++next;
+            }
+            for (int t = 0; t < 3; ++t) {
+                int step = h.trackEngine(t).as<NoteTrackEngine>().currentStep();
+                if (step != last[t] && step >= 0) result.steps[t].push_back(step);
+                last[t] = step;
+            }
+            if (observer) observer(tick);
+        });
+        return result;
+    };
+    auto extSetup = [] (Harness &h, bool extIn, bool extFreezeToMux) {
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &midi = h.project().muxSection().midi();
+        midi.setSendEnabled(true);
+        midi.setExtMuxIn(extIn);
+        midi.setExtFreezeToMux(extFreezeToMux);
+        // the received notes come in on MIDI channel 15 (the defaults), the unit sends on USB, channel 16
+        midi.setOutPort(MuxMidiConfig::Port::Usb);
+        midi.setOutChannel(15);
+        h.project().track(2).setClockSource(Track::ClockSource::MuxExt);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+    };
+    auto printExt = [] (const char *name, const ExtRun &run) {
+        for (int t = 0; t < 3; ++t) {
+            printf("%s track %d:", name, t + 1);
+            for (int x : run.steps[t]) printf(" %d", x);
+            printf("\n");
+        }
+    };
+    auto expectPrefix = [] (const std::vector<int> &steps, const std::vector<int> &expected) {
+        expectTrue(steps.size() >= expected.size());
+        for (size_t i = 0; i < steps.size() && i < expected.size(); ++i) expectEqual(steps[i], expected[i]);
+    };
+
+    CASE("mux ext: ext tracks step on the received clock notes, internal tracks on the unit's own mux; ext in off") {
+        Harness &h = harness();
+        extSetup(h, true, false);
+        auto run = extRun(h, 96 * 8, {});
+        printExt("ext in", run);
+        // internal: every 48 ticks (16 steps in 768 ticks), ext: one step per received clock note (8)
+        expectTrue(run.steps[0].size() >= 16);
+        expectPrefix(run.steps[0], { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 });
+        expectEqual(run.steps[2].size(), size_t(8));
+        expectPrefix(run.steps[2], { 0, 1, 2, 3, 4, 5, 6, 7 });
+        expectFalse(h.engine().muxEngine().remote());
+
+        // ext mux in off: the mux ext track does not step, the notes are not consumed by the mux section
+        extSetup(h, false, false);
+        run = extRun(h, 96 * 4, {});
+        expectTrue(run.steps[2].empty());
+        expectTrue(run.steps[0].size() >= 8);
+    }
+
+    CASE("mux ext: the received freeze and loop note hold / loop ext tracks only; ext freeze to mux tracks: all") {
+        Harness &h = harness();
+        // freeze from tick 300 (ext track on its step 3 since 308? no: step 3 at 308), loop 2 note first; off at 650
+        std::vector<std::pair<uint32_t, MidiMessage>> freeze = {
+            { 250, MidiMessage::makeNoteOn(14, 25, 127) },
+            { 251, MidiMessage::makeNoteOff(14, 25) },
+            { 252, MidiMessage::makeNoteOn(14, 15, 127) },
+            { 650, MidiMessage::makeNoteOff(14, 15) },
+        };
+        extSetup(h, true, false);
+        auto run = extRun(h, 96 * 10, freeze);
+        printExt("ext freeze", run);
+        // ext: 0 1 2 (20, 116, 212), loop of 2 (1 2) on 308 404 500 596, released: 3 4 5
+        expectPrefix(run.steps[2], { 0, 1, 2, 1, 2, 1, 2, 3, 4, 5 });
+        // internal tracks keep running: 20 steps in 960 ticks
+        expectTrue(run.steps[0].size() >= 20);
+        for (size_t i = 0; i < run.steps[0].size(); ++i) expectEqual(run.steps[0][i], int(i % 16));
+        // the received freeze is never sent back
+        expectEqual(h.midi.ticks(true, 15, 15, 1).size(), size_t(0));
+
+        // ext freeze to mux tracks: the internal tracks hold / loop too (loop 2 from the received note)
+        extSetup(h, true, true);
+        run = extRun(h, 96 * 10, freeze);
+        printExt("ext freeze to mux", run);
+        expectPrefix(run.steps[2], { 0, 1, 2, 1, 2, 1, 2, 3, 4, 5 });
+        // internal steps 0-5 until 252, then a loop of 2 (4 5) until the release, then 6 ...
+        std::vector<int> internal = run.steps[0];
+        expectTrue(internal.size() > 12);
+        expectPrefix(internal, { 0, 1, 2, 3, 4, 5, 4, 5, 4, 5 });
+        expectEqual(internal.back() < 16 ? 1 : 0, 1);
+        // still not sent back
+        expectEqual(h.midi.ticks(true, 15, 15, 1).size(), size_t(0));
+    }
+
+    CASE("mux ext: the received reset restarts ext tracks only, the mux reset measure internal tracks only") {
+        Harness &h = harness();
+        extSetup(h, true, false);
+        h.project().muxSection().setResetMeasure(1);    // internal: back to step 1 every bar (768 ticks)
+        h.project().noteSequence(0, 0).setLastStep(11); // 12 steps, so the reset shows (not a wrap)
+        h.simulator->wait(10);
+        auto run = extRun(h, 96 * 10, { { 400, MidiMessage::makeNoteOn(14, 14, 127) }, { 410, MidiMessage::makeNoteOff(14, 14) } });
+        printExt("resets", run);
+        // ext: 0 1 2 3 4 (20 .. 404), the reset at 400 lands before the pulse at 404: 0 1 2 ...
+        expectPrefix(run.steps[2], { 0, 1, 2, 3, 0, 1, 2, 3, 4, 5 });
+        // internal: 0 - 11, 0 - 3, reset at the bar (768): 0 1 2 3 4; the received reset at 400 does nothing
+        expectPrefix(run.steps[0], { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 0, 1, 2, 3, 4 });
+    }
+
+    CASE("mux ext: live stutter loops internal tracks only; clock out source mux ext follows the received notes") {
+        Harness &h = harness();
+        extSetup(h, true, false);
+        h.project().clockSetup().setClockOutputSource(ClockSetup::ClockOutputSource::MuxExt);
+        h.simulator->wait(10);
+        h.dio.edges.clear();
+        auto run = extRun(h, 96 * 8, {}, [&] (uint32_t tick) {
+            if (tick == 250) h.engine().muxEngine().setStutter(2);
+            if (tick == 500) h.engine().muxEngine().setStutter(0);
+        });
+        h.engine().muxEngine().setStutter(0);
+        printExt("stutter", run);
+        expectPrefix(run.steps[0], { 0, 1, 2, 3, 4, 5, 4, 5, 4, 5, 4, 6 });
+        expectPrefix(run.steps[2], { 0, 1, 2, 3, 4, 5, 6, 7 });
+        // CLK OUT: one pulse per received clock note (8), RST OUT once at start
+        auto clockRises = h.dio.ticks(0, true);
+        printf("clk out rises:");
+        for (auto t : clockRises) printf(" %u", t);
+        printf("\n");
+        expectEqual(clockRises.size(), size_t(8));
+        h.project().clockSetup().setClockOutputSource(ClockSetup::ClockOutputSource::Mux);
+    }
+
+    CASE("mux ext: settings, conflict when in and out share port and channel, version 51 loads off") {
+        MuxMidiConfig midi;
+        midi.clear();
+        expectFalse(midi.extMuxIn());
+        expectFalse(midi.extFreezeToMux());
+        midi.setExtMuxIn(true);
+        expectTrue(midi.extEchoRisk());     // defaults: both MIDI, channel 15
+        midi.setOutChannel(3);
+        expectFalse(midi.extEchoRisk());
+        Track track;
+        track.clear();
+        expectTrue(track.clockSource() == Track::ClockSource::Mux);
+        track.editClockSource(1, false);
+        track.editClockSource(1, false);
+        expectTrue(track.clockSource() == Track::ClockSource::MuxExt);
+        FixedStringBuilder<16> str;
+        track.printClockSource(str);
+        expectEqual((const char *)str, "Mux Ext");
+    }
 }

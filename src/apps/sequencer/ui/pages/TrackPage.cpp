@@ -227,7 +227,7 @@ void TrackPage::setTrack(Track &track) {
         break;
     }
 
-    _muxTrackListModel.set(*newListModel, track, _project.velMod());
+    _muxTrackListModel.set(*newListModel, track, _project.velMod(), &_project.muxSection().midi(), &_project.clockSetup());
 
     if (newListModel != _listModel) {
         _listModel = newListModel;

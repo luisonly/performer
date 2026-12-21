@@ -150,10 +150,13 @@ void Engine::update() {
         updatePlayState(true);
 
         // tick mux section before the tracks, so following tracks see this tick's clock value and freeze state
-        if (_muxEngine.tick(tick)) {
-            // mux reset measure fired: mux following tracks go back to their first step, played on this tick
+        // mux reset measure (or received reset in MuxSlave): mux following tracks go back to their first step,
+        // played on this tick. With ext mux in, the received reset restarts the Mux Ext tracks only.
+        bool muxReset = _muxEngine.tick(tick);
+        bool extReset = _muxEngine.extReset();
+        if (muxReset || extReset) {
             for (auto trackEngine : _trackEngines) {
-                if (trackEngine->usesMuxClock()) {
+                if (trackEngine->usesMuxClock() && (trackEngine->usesRemoteMux() ? extReset : muxReset)) {
                     trackEngine->restart();
                 }
             }
@@ -396,8 +399,9 @@ bool Engine::sendMidi(MidiPort port, uint8_t cable, const MidiMessage &message) 
 }
 
 void Engine::releaseMuxGates() {
+    // tracks following the received notes (all mux tracks in MuxSlave, Mux Ext tracks otherwise)
     for (auto trackEngine : _trackEngines) {
-        if (trackEngine->usesMuxClock()) {
+        if (trackEngine->usesRemoteMux()) {
             trackEngine->releaseGates();
         }
     }

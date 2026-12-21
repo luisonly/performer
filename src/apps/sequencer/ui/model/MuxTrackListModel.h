@@ -6,6 +6,8 @@
 
 #include "model/Track.h"
 #include "model/VelModSection.h"
+#include "model/MuxSection.h"
+#include "model/ClockSetup.h"
 
 // Wraps a track mode specific list model and appends the mux section rows
 // (Clock Source, Mux Div), which belong to Track and are shared by all step based track modes.
@@ -20,10 +22,14 @@ public:
         MuxLast
     };
 
-    void set(RoutableListModel &base, Track &track, VelModSection &velMod) {
+    // muxMidi / clockSetup (optional): a Mux Ext track shows "(off)" while Ext Mux In is off outside MuxSlave
+    void set(RoutableListModel &base, Track &track, VelModSection &velMod,
+             const MuxMidiConfig *muxMidi = nullptr, const ClockSetup *clockSetup = nullptr) {
         _base = &base;
         _track = &track;
         _velMod = &velMod;
+        _muxMidi = muxMidi;
+        _clockSetup = clockSetup;
     }
 
     virtual int rows() const override {
@@ -46,6 +52,11 @@ public:
             switch (item) {
             case ClockSource:
                 _track->printClockSource(str);
+                if (_track->clockSource() == Track::ClockSource::MuxExt && _muxMidi && _clockSetup &&
+                    !_muxMidi->extMuxIn() && _clockSetup->mode() != ClockSetup::Mode::MuxSlave) {
+                    // Mux Ext tracks don't step without Ext Mux In
+                    str(" (off)");
+                }
                 break;
             case MuxDiv:
                 _track->printMuxDiv(str);
@@ -173,4 +184,6 @@ private:
     RoutableListModel *_base = nullptr;
     Track *_track = nullptr;
     VelModSection *_velMod = nullptr;
+    const MuxMidiConfig *_muxMidi = nullptr;
+    const ClockSetup *_clockSetup = nullptr;
 };

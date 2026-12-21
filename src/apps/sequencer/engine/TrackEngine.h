@@ -106,6 +106,18 @@ public:
         return _track.followsMux();
     }
 
+    // true if this track is a Mux Ext track (itself or through the track it links to)
+    bool usesExtMux() const {
+        if (_linkedTrackEngine && _linkedTrackEngine->linkData()) {
+            return _linkedTrackEngine->usesExtMux();
+        }
+        return _track.followsMuxExt();
+    }
+
+    // true if this track follows the received mux notes: any mux track in MuxSlave, Mux Ext tracks otherwise
+    // (doc/STUTTER_LOOP_SPEC.md, 7)
+    bool usesRemoteMux() const;
+
     int pattern() const { return _trackState.pattern(); }
 
     // mux debug page: received pulses towards the next step (MuxSlave), and steps taken on the mux clock

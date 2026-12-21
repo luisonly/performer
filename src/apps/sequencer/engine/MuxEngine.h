@@ -51,6 +51,23 @@ public:
     // true when following a remote mux section via MIDI (MuxSlave clock mode)
     bool remote() const { return _model.project().clockSetup().mode() == ClockSetup::Mode::MuxSlave; }
 
+    // mixed clock sources (doc/STUTTER_LOOP_SPEC.md, 7): outside MuxSlave, with Ext Mux In on, the received notes
+    // drive the Mux Ext tracks while the unit's own mux section keeps running for the Mux tracks
+    bool extIn() const { return !remote() && _model.project().muxSection().midi().extMuxIn(); }
+    // the received notes are used (MuxSlave or ext mux in)
+    bool receiving() const { return remote() || extIn(); }
+    // the received freeze note is held (and clock notes arrive)
+    bool extFrozen() const { return receiving() && _remoteFrozen && !_remoteTimedOut; }
+    // a received reset note was applied on this tick (MuxSlave: same as tick()'s result)
+    bool extReset() const { return _extReset; }
+
+    // per track: remoteTrack = the track follows the received notes (any mux track in MuxSlave, Mux Ext tracks with
+    // ext mux in). Internal tracks see the unit's own freeze sources (plus the received freeze with Ext Freeze to
+    // Mux Tracks), received tracks only the received freeze and loop notes.
+    bool trackFrozen(bool remoteTrack) const { return (remote() || !remoteTrack) ? frozen() : extFrozen(); }
+    int trackLoopLength(bool remoteTrack) const { return (remote() || !remoteTrack) ? loopLength() : (extFrozen() ? _remoteLoopLength : 1); }
+    uint32_t trackLoopGeneration(bool remoteTrack) const;
+
     // MuxSlave: true if a received clock pulse is applied on the current tick
     bool remotePulse() const { return _remotePulse; }
 
@@ -90,7 +107,7 @@ public:
     int loopLength() const;
     // changes whenever a new loop has to start while frozen (freeze start, length change): tracks restart their loop
     // (updated on every call, so it never lags the freeze state, whichever engine ticks first)
-    uint32_t loopGeneration() const { updateLoopGeneration(); return _loopGeneration; }
+    uint32_t loopGeneration() const { updateLoopGeneration(); return _localLoopGeneration.generation; }
 
     // freeze sequence loop run (doc/STUTTER_LOOP_SPEC.md, 4): consecutive lit freeze steps with the same loop / repeats
     // are one loop; with repeats N it ends after loop x N mux pulses and that freeze is spent until the run ends
@@ -112,9 +129,9 @@ public:
     bool frozen() const;
 
     // track step interval in engine ticks for the given mux div
-    // (MuxSlave: measured time between the last two received pulses)
-    uint32_t interval(int muxDiv) const {
-        if (remote()) {
+    // (received pulses: measured time between the last two of them)
+    uint32_t interval(int muxDiv, bool remoteTrack = false) const {
+        if (remote() || remoteTrack) {
             return _remotePeriod * muxDiv;
         }
         return uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit * muxDiv;
@@ -193,6 +210,27 @@ private:
     volatile uint8_t _stutter = 0;
 
     // loop generation: bumped when freeze starts or the loop length changes while frozen
+    struct LoopGenerationState {
+        uint32_t generation = 0;
+        bool lastFrozen = false;
+        uint8_t lastLength = 1;
+        uint32_t lastId = 0;
+        void update(bool frozen, int length, uint32_t id) {
+            if (frozen && (!lastFrozen || length != lastLength || id != lastId)) {
+                ++generation;
+            }
+            lastFrozen = frozen;
+            lastLength = length;
+            lastId = id;
+        }
+    };
+    mutable LoopGenerationState _extLoopGeneration;
+    bool _extReset = false;
+
+    // internal freeze: includeOcta = octa freeze in counts, includeExt = the received freeze counts (ext freeze to mux)
+    bool localFrozen(bool includeOcta, bool includeExt) const;
+    bool extFreezeToMuxActive() const { return !remote() && _model.project().muxSection().midi().extFreezeToMux() && extFrozen(); }
+
     void updateLoopGeneration() const;
     void updateSequenceRun();
     void countSequenceRunPulse();
@@ -208,10 +246,7 @@ private:
     };
     SequenceRun _seqRun;
 
-    mutable uint32_t _loopGeneration = 0;
-    mutable uint32_t _loopLastRunId = 0;
-    mutable bool _loopLastFrozen = false;
-    mutable uint8_t _loopLastLength = 1;
+    mutable LoopGenerationState _localLoopGeneration;
 
     // octa freeze in state, and time (s) incoming CC 48 is ignored after sending one (feedback loop protection)
     bool receiveOcta(MidiPort port, const MidiMessage &message);
