@@ -3007,7 +3007,7 @@ UNIT_TEST("MuxEngine") {
         uint32_t lastSteps = h.trackEngine(0).muxSteps();
         uint32_t onsSinceStep = 0;
         double lastStepMs = 0;
-        uint32_t stuckEvents = 0, gaps = 0, rateChanges = 0, resets = 0, freezes = 0, lostOffs = 0;
+        uint32_t stuckEvents = 0, gaps = 0, rateChanges = 0, resets = 0, freezes = 0, lostOffs = 0, strayStops = 0;
         uint32_t trackStepsAtStart[CONFIG_TRACK_COUNT];
         for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) trackStepsAtStart[t] = h.trackEngine(t).muxSteps();
 
@@ -3057,6 +3057,8 @@ UNIT_TEST("MuxEngine") {
                 if (now >= nextRealTime) {
                     send(MidiMessage(MidiMessage::Tick));
                     if (chance(50000)) send(MidiMessage(MidiMessage::ActiveSensing));
+                    // a stray (damaged) stop byte now and then: the slave must continue on its own
+                    if (chance(800)) { send(MidiMessage(MidiMessage::Stop)); ++strayStops; }
                     nextRealTime = now + 8 * tickMs();
                 }
             } else {
@@ -3094,16 +3096,17 @@ UNIT_TEST("MuxEngine") {
 
         const auto &st = mux.stats();
         printf("stress %d min: sent %u clock ons, received %u, pulses %u, timeouts %u, gaps %u, rate changes %u, "
-               "resets %u, freeze edges %u, lost offs %u, dropped %u, stuck %u\n",
+               "resets %u, freeze edges %u, lost offs %u, dropped %u, stray stops %u, resumes %u, ignored %u, stuck %u\n",
                minutes, sentOns, st.clockOns, st.pulses, st.timeouts, gaps, rateChanges, resets, freezes, lostOffs,
-               st.clockOnsDropped, stuckEvents);
+               st.clockOnsDropped, strayStops, st.resumes, st.clockOnsStopped, stuckEvents);
         for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
             printf("  track %d div %d: %u steps\n", t + 1, divs[t], h.trackEngine(t).muxSteps() - trackStepsAtStart[t]);
         }
 
         expectEqual(stuckEvents, 0u);
         expectEqual(st.clockOns, sentOns);
-        expectTrue(st.pulses + st.clockOnsDropped >= sentOns - 2);
+        expectTrue(st.pulses + st.clockOnsDropped + st.clockOnsStopped >= sentOns - 2);
+        expectTrue(strayStops == 0 || st.resumes > 0);
 
         send(MidiMessage(MidiMessage::Stop));
         h.simulator->wait(10);
@@ -3225,6 +3228,74 @@ UNIT_TEST("MuxEngine") {
         h.simulator->wait(10);
         project.clockSetup().setMode(ClockSetup::Mode::Auto);
         project.setTempo(120);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave resume: a stray stop is continued by the next clock note (positions kept), a real stop stays stopped, stop + start order") {
+        Harness &h = midiHarness();
+        auto &project = h.project();
+        auto &mux = h.engine().muxEngine();
+        auto &cfg = project.muxSection().midi();
+        project.clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+        const int channel = cfg.inChannel();
+        const int clockNote = cfg.inNote(MuxMidiConfig::Clock);
+        auto send = [&] (const MidiMessage &m) { h.simulator->sendMidi(0, m); };
+        auto pulse = [&] {
+            send(MidiMessage::makeNoteOn(channel, clockNote, 127));
+            h.simulator->wait(50);
+            send(MidiMessage::makeNoteOff(channel, clockNote));
+            h.simulator->wait(75);
+        };
+        auto step = [&] { return h.trackEngine(0).as<NoteTrackEngine>().currentStep(); };
+
+        send(MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(200);
+        send(MidiMessage(MidiMessage::Start));
+        h.simulator->wait(10);
+        mux.clearStats();
+        const uint32_t clockResumesBefore = h.engine().clock().muxSlaveStats().resumes;
+        for (int i = 0; i < 5; ++i) pulse();
+        expectEqual(step(), 4);
+
+        // stray stop: the clock note right after it (under 100 ms) is ignored, the next one continues from step 6
+        send(MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(20);
+        expectFalse(h.engine().state().running());
+        send(MidiMessage::makeNoteOn(channel, clockNote, 127));
+        h.simulator->wait(50);
+        send(MidiMessage::makeNoteOff(channel, clockNote));
+        h.simulator->wait(75);
+        expectFalse(h.engine().state().running());
+        expectEqual(mux.stats().clockOnsStopped, 1u);
+        pulse();
+        expectTrue(h.engine().state().running());
+        expectEqual(mux.stats().resumes, 1u);
+        expectEqual(h.engine().clock().muxSlaveStats().resumes - clockResumesBefore, 1u);
+        expectEqual(step(), 5);     // continued (step 1 would mean a restart)
+        pulse();
+        expectEqual(step(), 6);
+
+        // a real stop: the master sends no clock note-ons afterwards, the slave stays stopped
+        send(MidiMessage(MidiMessage::Stop));
+        send(MidiMessage::makeNoteOff(channel, clockNote));
+        h.simulator->wait(2000);
+        expectFalse(h.engine().state().running());
+
+        // stop and start handled in the same engine update: the last one wins
+        send(MidiMessage(MidiMessage::Start));
+        h.simulator->wait(10);
+        expectTrue(h.engine().state().running());
+        send(MidiMessage(MidiMessage::Stop));
+        send(MidiMessage(MidiMessage::Start));
+        h.simulator->wait(10);
+        expectTrue(h.engine().state().running());
+        send(MidiMessage(MidiMessage::Start));
+        send(MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(10);
+        expectFalse(h.engine().state().running());
+
+        project.clockSetup().setMode(ClockSetup::Mode::Auto);
         h.simulator->wait(10);
     }
 }

@@ -106,7 +106,8 @@ public:
         // MuxSlave receive
         uint32_t clockOns = 0;          // clock note-ons received
         uint32_t clockOffs = 0;         // clock note-offs received
-        uint32_t clockOnsStopped = 0;   // clock note-ons received while the local transport was stopped (not counted)
+        uint32_t clockOnsStopped = 0;   // clock note-ons received right after a stop (ignored)
+        uint32_t resumes = 0;           // clock note-ons that continued a stopped transport
         uint32_t clockOnsDropped = 0;   // clock note-ons dropped because too many pulses were pending
         uint32_t resetOns = 0;          // reset note-ons received
         uint32_t freezeOns = 0;         // freeze note-ons received
@@ -225,6 +226,10 @@ private:
     float _remoteSilence = 0.f;
     static constexpr float MaxRemoteGap = 60.f;
     bool _remoteHaveClock = false; // a clock note was received since the last reset
+    // seconds the transport has been stopped: a clock note-on continues it, except right after a stop (a clock note
+    // sent by the master just before its own stop can arrive after the stop byte)
+    float _stoppedTime = 0.f;
+    static constexpr float ResumeDelay = 0.1f;
     float _remoteGap = 0.f;        // seconds between the last two clock notes
 
     Stats _stats;

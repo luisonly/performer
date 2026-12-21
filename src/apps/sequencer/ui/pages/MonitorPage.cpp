@@ -273,8 +273,8 @@ void MonitorPage::drawMux(Canvas &canvas) {
         int(std::min(mux.remoteSilence(), 99.f) * 1000));
     line(str);
     str.reset();
-    str("CLK ON %u OFF %u  STOPPED %u  DROP %u", unsigned(st.clockOns), unsigned(st.clockOffs),
-        unsigned(st.clockOnsStopped), unsigned(st.clockOnsDropped));
+    str("CLK ON %u OFF %u  STOPPED %u  RESUME %u  DROP %u", unsigned(st.clockOns), unsigned(st.clockOffs),
+        unsigned(st.clockOnsStopped), unsigned(st.resumes), unsigned(st.clockOnsDropped));
     line(str);
     str.reset();
     str("PULSE %u  RST %u/%u  FRZ %u/%u  TO %u  PER %u", unsigned(st.pulses), unsigned(st.resets), unsigned(st.resetOns),

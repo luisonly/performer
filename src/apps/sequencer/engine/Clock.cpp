@@ -268,6 +268,17 @@ void Clock::slaveReset(int slave) {
     _timer.disable();
 }
 
+void Clock::muxSlaveResume() {
+    os::InterruptLock lock;
+
+    if (_mode != Mode::MuxSlave || _state != State::Idle) {
+        return;
+    }
+
+    ++_muxSlaveStats.resumes;
+    doMasterContinue();
+}
+
 void Clock::slaveHandleMidi(int slave, uint8_t msg) {
     if (_mode == Mode::MuxSlave) {
         // MIDI clock ignored, start/stop/continue drive the local (master) timer
@@ -425,6 +436,13 @@ void Clock::requestReset() {
 }
 
 void Clock::requestEvent(Event event) {
+    // only the last of start / continue and stop / reset counts: a stop followed by a start before the engine
+    // handled them must end running (handled in a fixed order, start would come first and stop last)
+    if (event & (Start | Continue)) {
+        _requestedEvents &= ~(Stop | Reset);
+    } else {
+        _requestedEvents &= ~(Start | Continue);
+    }
     _requestedEvents |= event;
 }
 

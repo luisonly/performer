@@ -83,7 +83,12 @@ public:
         uint32_t starts = 0;
         uint32_t stops = 0;
         uint32_t continues = 0;
+        uint32_t resumes = 0;       // continued by a clock note while stopped
     };
+
+    // MuxSlave: a clock note arrived while the transport is stopped (e.g. a stray or damaged MIDI stop byte):
+    // continue like a MIDI continue (positions kept)
+    void muxSlaveResume();
     const MuxSlaveStats &muxSlaveStats() const { return _muxSlaveStats; }
 
     // Clock output

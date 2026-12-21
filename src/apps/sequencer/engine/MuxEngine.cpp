@@ -29,6 +29,7 @@ void MuxEngine::reset() {
 }
 
 void MuxEngine::stop() {
+    _stoppedTime = 0.f;
     _manualFreeze = false;
     _octaFrozen = false;
     // stopped while frozen: the octatrack gets its release value
@@ -403,8 +404,17 @@ bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
             _remoteTimedOut = false;
             // pulses only count while the local transport runs (started by MIDI start)
             if (!running) {
-                ++_stats.clockOnsStopped;
-            } else if (_remotePendingPulses < MaxPendingPulses) {
+                // stopped (a lost start, a stray or damaged stop byte) while the master is still sending clock
+                // notes: continue, so the slave can never stay stopped. Positions are kept, the next mux reset
+                // lines the tracks up with the master again.
+                if (_stoppedTime < ResumeDelay) {
+                    ++_stats.clockOnsStopped;
+                    break;
+                }
+                ++_stats.resumes;
+                _engine.clock().muxSlaveResume();
+            }
+            if (_remotePendingPulses < MaxPendingPulses) {
                 ++_remotePendingPulses;
             } else {
                 ++_stats.clockOnsDropped;
@@ -472,6 +482,8 @@ void MuxEngine::update(float dt) {
         }
         return;
     }
+
+    _stoppedTime = _engine.state().running() ? 0.f : std::min(_stoppedTime + dt, 10.f);
 
     // keeps counting after a timeout, so the gap to the next clock note is still measured
     _remoteSilence = std::min(_remoteSilence + dt, 2.f * MaxRemoteGap);
