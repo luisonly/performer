@@ -3448,4 +3448,70 @@ UNIT_TEST("MuxEngine") {
         // the looped curve ramps
         expectTrue(!during.empty() && during.back() > during.front());
     }
+
+    // doc/STUTTER_LOOP_SPEC.md, 3: live stutter on the front panel
+    CASE("stutter: shift + page + T3 loops 3 steps while T3 is held, T5 switches, the page stays") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.simulator->wait(400);
+        const Page *top = h.app->ui.topPage();
+        GateRecorder r { 0 };
+        std::vector<int> steps;
+        std::vector<int> stutterSeen;
+        h.run(48 * 19, [&] (uint32_t tick) {
+            auto set = [&] (int key, bool pressed) { h.simulator->setButton(key, pressed); };
+            // step 5 plays from 240: pressed after it, the loop starts on the next pulse (288)
+            if (tick == 245) set(Key::Page, true);
+            if (tick == 247) set(Key::Shift, true);
+            if (tick == 250) set(Key::Track2, true);
+            // shift and page may be released, the stutter stays while T3 is held
+            if (tick == 300) { set(Key::Shift, false); set(Key::Page, false); }
+            // T5 while looping: length 5 at once (only steps 0 - 3 lie before the step playing: a loop of 4)
+            if (tick == 440) set(Key::Track4, true);
+            // T5 released, T3 still held: length 3 again
+            if (tick == 650) set(Key::Track4, false);
+            if (tick == 780) set(Key::Track2, false);
+            if (stutterSeen.empty() || stutterSeen.back() != h.engine().muxEngine().stutter()) {
+                stutterSeen.push_back(h.engine().muxEngine().stutter());
+            }
+            size_t before = r.rises.size();
+            r.observe(h, tick);
+            if (r.rises.size() != before) steps.push_back(h.trackEngine(0).as<NoteTrackEngine>().currentStep());
+        });
+        printf("stutter keys:");
+        for (int s : steps) printf(" %d", s);
+        printf("\n");
+        std::vector<int> expected = { 0, 1, 2, 3, 4, 5, 3, 4, 5, 3, 0, 1, 2, 3, 1, 2, 3, 6, 7, 8 };
+        expectEqual(steps.size(), expected.size());
+        for (size_t i = 0; i < steps.size() && i < expected.size(); ++i) expectEqual(steps[i], expected[i]);
+        std::vector<int> expectedStutter = { 0, 3, 5, 3, 0 };
+        expectEqual(stutterSeen.size(), expectedStutter.size());
+        for (size_t i = 0; i < stutterSeen.size() && i < expectedStutter.size(); ++i) expectEqual(stutterSeen[i], expectedStutter[i]);
+        // no page change (page + T3 / T5 would select a page)
+        expectTrue(h.app->ui.topPage() == top);
+    }
+
+    CASE("stutter: does nothing in MuxSlave") {
+        Harness &h = harness();
+        h.project().clear();
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(400);
+        const Page *top = h.app->ui.topPage();
+        h.simulator->setButton(Key::Page, true);
+        h.simulator->setButton(Key::Shift, true);
+        h.simulator->wait(5);
+        h.simulator->setButton(Key::Track2, true);
+        h.simulator->wait(20);
+        expectFalse(h.engine().muxEngine().stutterActive());
+        expectFalse(h.engine().muxEngine().frozen());
+        h.simulator->setButton(Key::Track2, false);
+        h.simulator->setButton(Key::Shift, false);
+        h.simulator->setButton(Key::Page, false);
+        h.simulator->wait(20);
+        expectEqual(h.engine().muxEngine().stutter(), 0);
+        expectTrue(h.app->ui.topPage() == top);
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
 }

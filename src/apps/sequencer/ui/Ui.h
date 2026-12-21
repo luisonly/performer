@@ -42,6 +42,10 @@ public:
 
 private:
     void handleKeys();
+    // live stutter (doc/STUTTER_LOOP_SPEC.md, 3): Shift + Page + T1-T8 loops the last 1-8 steps while T is held.
+    // Returns true if the key event was taken (not passed to the pages).
+    bool handleStutterKey(Key key, bool isDown);
+    void drawStutter();
     void handleEncoder();
     void handleMidi();
 
@@ -67,6 +71,8 @@ private:
     KeyState _pageKeyState;
     KeyState _globalKeyState;
     KeyPressEventTracker _keyPressEventTracker;
+    uint8_t _stutterKeys = 0;       // track buttons held as stutter keys
+    int8_t _stutterTrack = -1;      // the one setting the loop length
     Leds _leds;
 
     MessageManager _messageManager;

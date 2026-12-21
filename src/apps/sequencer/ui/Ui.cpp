@@ -6,6 +6,7 @@
 #include "core/Debug.h"
 #include "core/profiler/Profiler.h"
 #include "core/utils/StringBuilder.h"
+#include "painters/WindowPainter.h"
 
 #include "model/Model.h"
 
@@ -94,6 +95,7 @@ void Ui::update() {
             _pageManager.draw(_canvas);
             _messageManager.update();
             _messageManager.draw(_canvas);
+            drawStutter();
             _screensaver.incScreenOnTicks(intervalTicks);
         } else {
             _screensaver.on();
@@ -140,6 +142,10 @@ void Ui::handleKeys() {
         _globalKeyState[event.value()] = isDown;
         Key key(event.value(), _globalKeyState);
 
+        if (handleStutterKey(key, isDown)) {
+            continue;
+        }
+
         KeyEvent keyEvent(isDown ? Event::KeyDown : Event::KeyUp, key);
         _screensaver.consumeKey(keyEvent);
         _pageManager.dispatchEvent(keyEvent);
@@ -149,6 +155,55 @@ void Ui::handleKeys() {
             _pageManager.dispatchEvent(keyPressEvent);
         }
     }
+}
+
+bool Ui::handleStutterKey(Key key, bool isDown) {
+    if (!key.isTrack()) {
+        return false;
+    }
+    int track = key.track();
+    uint8_t bit = 1 << track;
+
+    if (isDown) {
+        // a stutter starts with Shift + Page held; once running, any other track button switches the length
+        bool start = key.shiftModifier() && key.pageModifier();
+        if (!start && _stutterKeys == 0) {
+            return false;
+        }
+        _stutterKeys |= bit;
+        _stutterTrack = track;
+    } else {
+        if (!(_stutterKeys & bit)) {
+            return false;
+        }
+        _stutterKeys &= ~bit;
+        if (_stutterTrack == track) {
+            // back to a stutter key still held (the lowest), else off
+            _stutterTrack = -1;
+            for (int i = 0; i < 8; ++i) {
+                if (_stutterKeys & (1 << i)) {
+                    _stutterTrack = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    // the mux section ignores it in MuxSlave (slaves follow the master's loop notes)
+    _engine.muxEngine().setStutter(_stutterTrack + 1);
+    return true;
+}
+
+void Ui::drawStutter() {
+    const auto &mux = _engine.muxEngine();
+    if (!mux.stutterActive()) {
+        return;
+    }
+    FixedStringBuilder<16> str("STUTTER %d", mux.stutter());
+    WindowPainter::drawFrame(_canvas, 88, 22, 80, 20);
+    _canvas.setFont(Font::Small);
+    _canvas.setColor(Color::Bright);
+    _canvas.drawTextCentered(88, 22, 80, 20, str);
 }
 
 void Ui::handleEncoder() {
