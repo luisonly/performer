@@ -344,6 +344,42 @@ public:
     void editInNote(Control control, int value, bool shift) { setInNote(control, inNote(control) + value * (shift ? 12 : 1)); }
     void printInNote(Control control, StringBuilder &str) const { printNote(str, inNote(control)); }
 
+    // loop length notes (doc/STUTTER_LOOP_SPEC.md, 5): base + 0 .. base + 7 = loop of 1 .. 8 steps, sent before the
+    // freeze note on (and on every new loop while frozen), on the send channel / port; received on the receive ones
+    static constexpr int DefaultLoopBaseNote = 24;  // C1
+    static constexpr int LoopNoteCount = 8;
+    static constexpr int LoopBaseNoteMax = 127 - (LoopNoteCount - 1);
+
+    int outLoopBaseNote() const { return _outLoopBaseNote; }
+    void setOutLoopBaseNote(int note) { _outLoopBaseNote = clamp(note, 0, LoopBaseNoteMax); }
+    void editOutLoopBaseNote(int value, bool shift) { setOutLoopBaseNote(outLoopBaseNote() + value * (shift ? 12 : 1)); }
+    void printOutLoopBaseNote(StringBuilder &str) const { printNote(str, outLoopBaseNote()); }
+
+    int inLoopBaseNote() const { return _inLoopBaseNote; }
+    void setInLoopBaseNote(int note) { _inLoopBaseNote = clamp(note, 0, LoopBaseNoteMax); }
+    void editInLoopBaseNote(int value, bool shift) { setInLoopBaseNote(inLoopBaseNote() + value * (shift ? 12 : 1)); }
+    void printInLoopBaseNote(StringBuilder &str) const { printNote(str, inLoopBaseNote()); }
+
+    // loop length (1-8) of a received note on the receive channel, 0 if it is not a loop note (control notes win)
+    int inLoopLength(int note) const {
+        if (inControl(note) != ControlCount) {
+            return 0;
+        }
+        int length = note - _inLoopBaseNote + 1;
+        return (length >= 1 && length <= LoopNoteCount) ? length : 0;
+    }
+
+    // a clock / reset / freeze note inside the loop note range (in or out): that loop length can't be sent / received
+    bool loopNoteOverlap() const {
+        for (int i = 0; i < ControlCount; ++i) {
+            if ((_inNotes[i] >= _inLoopBaseNote && _inNotes[i] < _inLoopBaseNote + LoopNoteCount) ||
+                (_outNotes[i] >= _outLoopBaseNote && _outNotes[i] < _outLoopBaseNote + LoopNoteCount)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // octa freeze (doc/OCTA_FREEZE_SPEC.md): CC 48 (Octatrack crossfader) in forces freeze, out follows freeze
 
     static constexpr int OctaCC = 48;
@@ -431,6 +467,9 @@ public:
 
 private:
     void clearOcta();
+
+    uint8_t _outLoopBaseNote;
+    uint8_t _inLoopBaseNote;
 
     bool _sendEnabled;
     Port _outPort;

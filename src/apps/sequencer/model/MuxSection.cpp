@@ -162,6 +162,8 @@ void MuxFreezeSequence::read(VersionedSerializedReader &reader) {
 
 constexpr int MuxMidiConfig::DefaultNotes[MuxMidiConfig::ControlCount];
 constexpr int MuxMidiConfig::OctaCC;
+constexpr int MuxMidiConfig::DefaultLoopBaseNote;
+constexpr int MuxMidiConfig::LoopNoteCount;
 constexpr int MuxMidiConfig::DefaultOctaChannel;
 constexpr int MuxMidiConfig::DefaultOctaThreshold;
 constexpr int MuxMidiConfig::DefaultOctaOutValue;
@@ -178,6 +180,8 @@ void MuxMidiConfig::clear() {
         _outNotes[i] = DefaultNotes[i];
         _inNotes[i] = DefaultNotes[i];
     }
+    _outLoopBaseNote = DefaultLoopBaseNote;
+    _inLoopBaseNote = DefaultLoopBaseNote;
     clearOcta();
 }
 
@@ -210,6 +214,8 @@ void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(_octaOutChannel);
     writer.write(_octaOutValue);
     writer.write(_octaOutRelease);
+    writer.write(_outLoopBaseNote);
+    writer.write(_inLoopBaseNote);
 }
 
 void MuxMidiConfig::read(VersionedSerializedReader &reader) {
@@ -240,6 +246,16 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
         setOctaOutRelease(_octaOutRelease);
     } else {
         clearOcta();
+    }
+    // loop notes added in Version50, older projects get the default (C1)
+    if (reader.dataVersion() >= ProjectVersion::Version50) {
+        reader.read(_outLoopBaseNote);
+        reader.read(_inLoopBaseNote);
+        setOutLoopBaseNote(_outLoopBaseNote);
+        setInLoopBaseNote(_inLoopBaseNote);
+    } else {
+        _outLoopBaseNote = DefaultLoopBaseNote;
+        _inLoopBaseNote = DefaultLoopBaseNote;
     }
 
     // sanitize

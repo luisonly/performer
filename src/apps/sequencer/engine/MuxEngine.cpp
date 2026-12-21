@@ -133,6 +133,10 @@ void MuxEngine::tickClockSequenceHeld(uint32_t tick) {
 }
 
 int MuxEngine::loopLength() const {
+    if (remote()) {
+        // the last loop note received (manual / octa freeze alone: loop 1)
+        return (_remoteFrozen && !_remoteTimedOut) ? _remoteLoopLength : 1;
+    }
     if (stutterActive()) {
         return _stutter;
     }
@@ -145,12 +149,13 @@ int MuxEngine::loopLength() const {
 void MuxEngine::updateLoopGeneration() const {
     bool frozen = this->frozen();
     int length = loopLength();
-    if (frozen && (!_loopLastFrozen || length != _loopLastLength || _seqRun.id != _loopLastRunId)) {
+    uint32_t runId = _seqRun.id + _remoteLoopId;
+    if (frozen && (!_loopLastFrozen || length != _loopLastLength || runId != _loopLastRunId)) {
         ++_loopGeneration;
     }
     _loopLastFrozen = frozen;
     _loopLastLength = length;
-    _loopLastRunId = _seqRun.id;
+    _loopLastRunId = runId;
 }
 
 bool MuxEngine::sequenceStepLit() const {
@@ -248,6 +253,9 @@ void MuxEngine::tickMidi(bool muxReset) {
             noteOff(MuxMidiConfig::Control(i));
         }
     }
+    if (_soundingLoop.ports && _soundingLoop.offCountdown > 0 && --_soundingLoop.offCountdown == 0) {
+        loopNoteOff();
+    }
 
     // pulse clock (mux div 1), stepped even when not sending so it is in phase when sending is enabled
     uint32_t interval = uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit;
@@ -279,6 +287,14 @@ void MuxEngine::tickMidi(bool muxReset) {
     if (pulse) {
         noteOn(MuxMidiConfig::Clock);
         _sounding[MuxMidiConfig::Clock].offCountdown = offTicks;
+    }
+    // loop note first: on freeze on, and on every new loop (length change, new freeze step values) while frozen
+    if (frozen) {
+        uint32_t generation = loopGeneration();
+        if (generation != _loopNoteGeneration || _sounding[MuxMidiConfig::Freeze].ports == 0) {
+            _loopNoteGeneration = generation;
+            sendLoopNote(loopLength(), offTicks);
+        }
     }
     // freeze edges, or freeze still sounding from before sending was enabled
     if (freezeChanged || frozen != (_sounding[MuxMidiConfig::Freeze].ports != 0)) {
@@ -354,6 +370,29 @@ void MuxEngine::noteOff(MuxMidiConfig::Control control) {
 void MuxEngine::allNotesOff() {
     for (int i = 0; i < MuxMidiConfig::ControlCount; ++i) {
         noteOff(MuxMidiConfig::Control(i));
+    }
+    loopNoteOff();
+}
+
+void MuxEngine::sendLoopNote(int length, uint32_t offTicks) {
+    loopNoteOff();
+    const auto &midi = _model.project().muxSection().midi();
+    switch (midi.outPort()) {
+    case MuxMidiConfig::Port::Midi: _soundingLoop.ports = PortMidi; break;
+    case MuxMidiConfig::Port::Usb:  _soundingLoop.ports = PortUsb; break;
+    default:                        _soundingLoop.ports = PortMidi | PortUsb; break;
+    }
+    _soundingLoop.channel = midi.outChannel();
+    _soundingLoop.note = midi.outLoopBaseNote() + clamp(length, 1, int(MuxMidiConfig::LoopNoteCount)) - 1;
+    _soundingLoop.offCountdown = offTicks;
+    send(_soundingLoop.ports, MidiMessage::makeNoteOn(_soundingLoop.channel, _soundingLoop.note, 127));
+}
+
+void MuxEngine::loopNoteOff() {
+    if (_soundingLoop.ports) {
+        send(_soundingLoop.ports, MidiMessage::makeNoteOff(_soundingLoop.channel, _soundingLoop.note));
+        _soundingLoop.ports = 0;
+        _soundingLoop.offCountdown = 0;
     }
 }
 
@@ -454,7 +493,16 @@ bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
     }
     auto control = midi.inControl(message.note());
     if (control == MuxMidiConfig::ControlCount) {
-        return false;
+        // loop length note: used by the next freeze, or starts a new loop now if already frozen
+        int length = midi.inLoopLength(message.note());
+        if (length == 0) {
+            return false;
+        }
+        if (message.isNoteOn()) {
+            _remoteLoopLength = length;
+            ++_remoteLoopId;
+        }
+        return true;
     }
 
     bool running = _engine.state().running();
@@ -575,6 +623,7 @@ float MuxEngine::remoteTimeout() const {
 }
 
 void MuxEngine::resetRemote() {
+    _remoteLoopLength = 1;
     _remotePendingPulses = 0;
     _remoteResetPending = false;
     _remotePulse = false;

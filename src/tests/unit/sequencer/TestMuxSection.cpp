@@ -1186,4 +1186,58 @@ UNIT_TEST("MuxSection") {
         expectEqual(freeze.loop(3), 1);
         expectEqual(freeze.repeats(3), int(MuxFreezeSequence::RepeatsInfinite));
     }
+
+    CASE("mux midi loop base notes: default C1, receive mapping, round trip, version 49 loads C1, conflicts") {
+        MuxMidiConfig midi;
+        midi.clear();
+        expectEqual(midi.outLoopBaseNote(), 24);
+        expectEqual(midi.inLoopBaseNote(), 24);
+        expectEqual(midi.inLoopLength(24), 1);
+        expectEqual(midi.inLoopLength(31), 8);
+        expectEqual(midi.inLoopLength(32), 0);
+        expectEqual(midi.inLoopLength(23), 0);
+        // a control note in the range wins, and is reported
+        expectFalse(midi.loopNoteOverlap());
+        midi.setInNote(MuxMidiConfig::Freeze, 26);
+        expectEqual(midi.inLoopLength(26), 0);
+        expectTrue(midi.loopNoteOverlap());
+        midi.setInNote(MuxMidiConfig::Freeze, 15);
+        midi.setOutLoopBaseNote(127);
+        expectEqual(midi.outLoopBaseNote(), 120);
+        midi.setOutLoopBaseNote(48);
+        midi.setInLoopBaseNote(60);
+
+        for (bool latest : { true, false }) {
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            auto version = latest ? ProjectVersion::Latest : ProjectVersion::Version49;
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+            midi.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
+            MuxMidiConfig b;
+            b.clear();
+            b.read(reader);
+            expectEqual(b.outLoopBaseNote(), latest ? 48 : 24);
+            expectEqual(b.inLoopBaseNote(), latest ? 60 : 24);
+        }
+
+        // a MIDI/CV track listening to the loop notes only is a receive conflict
+        auto &project = projectARef();
+        project.clear();
+        project.setTrackMode(4, Track::TrackMode::MidiCv);
+        auto &source = project.track(4).midiCvTrack().source();
+        source.setPort(Types::MidiPort::Midi);
+        source.setChannel(14);
+        project.track(4).midiCvTrack().setLowNote(30);
+        project.track(4).midiCvTrack().setHighNote(40);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 1);
+        project.track(4).midiCvTrack().setLowNote(32);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        project.muxSection().midi().setOutNote(MuxMidiConfig::Clock, 25);
+        auto report = MuxMidiListModel::conflicts(project);
+        expectEqual(report.count, 1);
+        expectEqual((const char *)report.first, "LoopNote");
+        project.clear();
+    }
 }

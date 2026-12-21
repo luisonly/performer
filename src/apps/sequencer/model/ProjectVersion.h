@@ -146,6 +146,9 @@ enum ProjectVersion {
     // added MuxFreezeSequence loop / repeats per step
     Version49 = 49,
 
+    // added MuxMidiConfig loop base notes (send / receive)
+    Version50 = 50,
+
 
     // automatically derive latest version
     Last,

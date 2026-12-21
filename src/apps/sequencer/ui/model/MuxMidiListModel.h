@@ -18,12 +18,14 @@ public:
         OutClockNote,
         OutResetNote,
         OutFreezeNote,
+        OutLoopNote,
         // receive
         InPort,
         InChannel,
         InClockNote,
         InResetNote,
         InFreezeNote,
+        InLoopNote,
         // octa freeze (doc/OCTA_FREEZE_SPEC.md), CC 48 shown in the header
         OctaInEnabled,
         OctaInPort,
@@ -39,8 +41,8 @@ public:
         Last
     };
 
-    static bool isSendItem(int row) { return row <= OutFreezeNote; }
-    static bool isReceiveItem(int row) { return row >= InPort && row <= InFreezeNote; }
+    static bool isSendItem(int row) { return row <= OutLoopNote; }
+    static bool isReceiveItem(int row) { return row >= InPort && row <= InLoopNote; }
     static bool isOctaItem(int row) { return row >= OctaInEnabled && row <= OctaOutRelease; }
 
     // Conflicts with other MIDI users:
@@ -50,6 +52,7 @@ public:
     // - octa in (when on): MIDI-sourced CC routes on CC 48, port and channel (octa freeze consumes those CCs)
     // - octa out (when on): MIDI outputs sending CC 48 on the octa out port and channel
     // - octa in and out on the same channel and port: a CC sent back could loop
+    // - a clock / reset / freeze note inside the loop note range (base .. base + 7)
     struct ConflictReport {
         int count = 0;
         FixedStringBuilder<16> first;
@@ -79,7 +82,9 @@ public:
                     return true;
                 }
             }
-            return false;
+            // loop notes
+            int base = midi.inLoopBaseNote();
+            return base <= high && base + MuxMidiConfig::LoopNoteCount - 1 >= low;
         };
         auto sourceMatches = [&] (const MidiSourceConfig &source) {
             return portMatches(midi.inPort(), source.port()) && (source.isOmni() || source.channel() == midi.inChannel());
@@ -178,6 +183,10 @@ public:
             report.add("OctaLoop", -1);
         }
 
+        if (midi.loopNoteOverlap()) {
+            report.add("LoopNote", -1);
+        }
+
         return report;
     }
 
@@ -213,11 +222,13 @@ public:
         case OutClockNote:  midi.editOutNote(MuxMidiConfig::Clock, value, shift); break;
         case OutResetNote:  midi.editOutNote(MuxMidiConfig::Reset, value, shift); break;
         case OutFreezeNote: midi.editOutNote(MuxMidiConfig::Freeze, value, shift); break;
+        case OutLoopNote:   midi.editOutLoopBaseNote(value, shift); break;
         case InPort:        midi.editInPort(value, shift); break;
         case InChannel:     midi.editInChannel(value, shift); break;
         case InClockNote:   midi.editInNote(MuxMidiConfig::Clock, value, shift); break;
         case InResetNote:   midi.editInNote(MuxMidiConfig::Reset, value, shift); break;
         case InFreezeNote:  midi.editInNote(MuxMidiConfig::Freeze, value, shift); break;
+        case InLoopNote:    midi.editInLoopBaseNote(value, shift); break;
         case OctaInEnabled: midi.editOctaInEnabled(value, shift); break;
         case OctaInPort:    midi.editOctaInPort(value, shift); break;
         case OctaInChannel: midi.editOctaInChannel(value, shift); break;
@@ -303,11 +314,13 @@ private:
         case OutClockNote:  return "Out Clock";
         case OutResetNote:  return "Out Reset";
         case OutFreezeNote: return "Out Freeze";
+        case OutLoopNote:   return "Out Loop Base";
         case InPort:        return "In Port";
         case InChannel:     return "In Channel";
         case InClockNote:   return "In Clock";
         case InResetNote:   return "In Reset";
         case InFreezeNote:  return "In Freeze";
+        case InLoopNote:    return "In Loop Base";
         case OctaInEnabled: return "Octa In";
         case OctaInPort:    return "Octa In Port";
         case OctaInChannel: return "Octa In Ch";
@@ -332,11 +345,13 @@ private:
         case OutClockNote:  midi.printOutNote(MuxMidiConfig::Clock, str); break;
         case OutResetNote:  midi.printOutNote(MuxMidiConfig::Reset, str); break;
         case OutFreezeNote: midi.printOutNote(MuxMidiConfig::Freeze, str); break;
+        case OutLoopNote:   midi.printOutLoopBaseNote(str); break;
         case InPort:        midi.printInPort(str); break;
         case InChannel:     midi.printInChannel(str); break;
         case InClockNote:   midi.printInNote(MuxMidiConfig::Clock, str); break;
         case InResetNote:   midi.printInNote(MuxMidiConfig::Reset, str); break;
         case InFreezeNote:  midi.printInNote(MuxMidiConfig::Freeze, str); break;
+        case InLoopNote:    midi.printInLoopBaseNote(str); break;
         case OctaInEnabled: midi.printOctaInEnabled(str); break;
         case OctaInPort:    midi.printOctaInPort(str); break;
         case OctaInChannel: midi.printOctaInChannel(str); break;

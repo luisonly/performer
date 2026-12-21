@@ -252,10 +252,17 @@ private:
         uint32_t offCountdown = 0; // ticks until note off (clock / reset), 0 = held (freeze)
     };
     SoundingNote _sounding[MuxMidiConfig::ControlCount];
+    // loop length note (doc/STUTTER_LOOP_SPEC.md, 5), a short note like the clock note
+    SoundingNote _soundingLoop;
+    uint32_t _loopNoteGeneration = 0;
+    void sendLoopNote(int length, uint32_t offTicks);
+    void loopNoteOff();
 
     // MuxSlave state
     static constexpr uint8_t MaxPendingPulses = 8;
     static constexpr uint32_t DefaultRemotePeriod = 48; // 1/16 until two pulses were received
+    uint8_t _remoteLoopLength = 1;     // last loop note received (1 until one arrives after transport start)
+    uint32_t _remoteLoopId = 0;         // counts received loop notes: each one starts a new loop while frozen
     uint8_t _remotePendingPulses = 0;
     bool _remoteResetPending = false;
     bool _remotePulse = false;

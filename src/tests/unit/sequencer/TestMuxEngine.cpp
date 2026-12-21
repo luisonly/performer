@@ -3574,4 +3574,112 @@ UNIT_TEST("MuxEngine") {
         auto steps = freezeLoopRun(h, { { 6, 2, 1 }, { 7, 2, 1 }, { 9, 2, 0 }, { 10, 2, 0 } }, 48 * 13 - 1);
         expectSteps("freeze loop 2x1, 2", steps, { 0, 1, 2, 3, 4, 5, 4, 5, 6, 5, 6, 7, 8 });
     }
+
+    // doc/STUTTER_LOOP_SPEC.md, 5: loop length notes
+    CASE("loop notes: the master sends the loop note before the freeze note, a new one on a length change") {
+        Harness &h = midiHarness();
+        std::vector<std::pair<uint32_t, int>> order;   // tick, note of every note on (channel 15)
+        h.run(48 * 13, [&] (uint32_t tick) {
+            if (tick == 250) h.engine().muxEngine().setStutter(3);
+            if (tick == 400) h.engine().muxEngine().setStutter(5);
+            if (tick == 500) h.engine().muxEngine().setStutter(0);
+        });
+        h.engine().muxEngine().setStutter(0);
+        for (const auto &e : h.midi.events) {
+            if (e.port == 0 && e.message.isNoteOn() && e.message.velocity() > 0 && e.message.note() != 13) {
+                order.push_back({ e.tick, e.message.note() });
+            }
+        }
+        printf("loop notes:");
+        for (auto &o : order) printf(" %u:%d", o.first, o.second);
+        printf("\n");
+        // D1 (26, loop 3) then the freeze note (15) on the tick stutter starts, E1 (28, loop 5) on the length change
+        // (set from the observer after the engine tick: they take effect on the next tick)
+        expectEqual(order.size(), size_t(3));
+        if (order.size() == 3) {
+            expectEqual(order[0].first, 251u);
+            expectEqual(order[0].second, 26);
+            expectEqual(order[1].first, 251u);
+            expectEqual(order[1].second, 15);
+            expectEqual(order[2].first, 401u);
+            expectEqual(order[2].second, 28);
+        }
+        // loop notes are short, the freeze note is held until the stutter ends
+        auto offs = h.midi.ticks(false, 26);
+        expectEqual(offs.size(), size_t(1));
+        expectTrue(offs.size() == 1 && offs[0] > 251 && offs[0] < 300);
+        auto freezeOffs = h.midi.ticks(false, 15);
+        expectEqual(freezeOffs.size(), size_t(1));
+        expectTrue(freezeOffs.size() == 1 && freezeOffs[0] == 501);
+
+        // a plain freeze step (loop 1) sends C1
+        h.project().muxSection().freezeSequence(0).setLastStep(63);
+        h.project().muxSection().freezeSequence(0).setStep(3, true);
+        h.midi.events.clear();
+        h.run(48 * 6, [] (uint32_t) {});
+        auto c1 = h.midi.ticks(true, 24);
+        expectEqual(c1.size(), size_t(1));
+        expectTrue(c1.size() == 1 && c1[0] == 144);
+    }
+
+    CASE("loop notes: a MuxSlave loops like the master; no loop note since start: loop 1") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setLastStep(63);
+        // steps 6 - 9 loop 3, 12 - 13 loop 2 x 1 (spent after 2 pulses), 16 - 17 loop 1
+        for (int s : { 6, 7, 8, 9 }) { freeze.setStep(s, true); freeze.setLoop(s, 3); }
+        for (int s : { 12, 13 }) { freeze.setStep(s, true); freeze.setLoop(s, 2); freeze.setRepeats(s, 1); }
+        for (int s : { 16, 17 }) freeze.setStep(s, true);
+        std::vector<int> masterSteps, slaveSteps;
+        GateRecorder m { 0 };
+        h.run(48 * 20, [&] (uint32_t tick) {
+            size_t before = m.rises.size();
+            m.observe(h, tick);
+            if (m.rises.size() != before) masterSteps.push_back(h.trackEngine(0).as<NoteTrackEngine>().currentStep());
+        });
+        auto feed = h.midi.events;
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+        GateRecorder s { 0 };
+        h.runSlave(feed, 48 * 20, [&] (uint32_t tick) {
+            size_t before = s.rises.size();
+            s.observe(h, tick);
+            if (s.rises.size() != before) slaveSteps.push_back(h.trackEngine(0).as<NoteTrackEngine>().currentStep());
+        });
+        printf("master:");
+        for (int x : masterSteps) printf(" %d", x);
+        printf("\nslave: ");
+        for (int x : slaveSteps) printf(" %d", x);
+        printf("\n");
+        std::vector<int> expected = { 0, 1, 2, 3, 4, 5, 3, 4, 5, 3, 6, 7, 6, 7, 8, 9, 9, 9, 10, 11, 12 };
+        expectEqual(masterSteps.size(), expected.size());
+        for (size_t i = 0; i < masterSteps.size() && i < expected.size(); ++i) expectEqual(masterSteps[i], expected[i]);
+        // the slave runs a few ticks behind: it may miss the master's last pulse
+        expectTrue(slaveSteps.size() + 1 >= masterSteps.size());
+        for (size_t i = 0; i < slaveSteps.size() && i < masterSteps.size(); ++i) expectEqual(slaveSteps[i], masterSteps[i]);
+
+        // the same feed without loop notes: the slave holds (loop 1) as before
+        std::vector<MidiRecorder::Event> noLoopNotes;
+        for (auto &e : feed) {
+            if (!((e.message.isNoteOn() || e.message.isNoteOff()) && e.message.note() >= 24 && e.message.note() < 32)) {
+                noLoopNotes.push_back(e);
+            }
+        }
+        slaveSteps.clear();
+        GateRecorder s2 { 0 };
+        h.runSlave(noLoopNotes, 48 * 12, [&] (uint32_t tick) {
+            size_t before = s2.rises.size();
+            s2.observe(h, tick);
+            if (s2.rises.size() != before) slaveSteps.push_back(h.trackEngine(0).as<NoteTrackEngine>().currentStep());
+        });
+        printf("slave without loop notes:");
+        for (int x : slaveSteps) printf(" %d", x);
+        printf("\n");
+        expectTrue(slaveSteps.size() >= 10);
+        for (size_t i = 6; i < 10 && i < slaveSteps.size(); ++i) expectEqual(slaveSteps[i], 5);
+
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
 }
