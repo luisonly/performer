@@ -109,6 +109,7 @@ void NoteTrackEngine::reset() {
     _linkedLastStep = -1;
     _gateMuted = false;
     resetMuxClock();
+    muxLoopReset();
     _sequenceState.reset();
     _currentStep = -1;
     _prevCondition = false;
@@ -142,6 +143,7 @@ void NoteTrackEngine::restart() {
     _linkedLastStep = -1;
     _gateMuted = false;
     resetMuxClock();
+    muxLoopStop();
     _sequenceState.reset();
     _currentStep = -1;
 }
@@ -176,6 +178,13 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
                 _freezeHit = hold ? std::min(_freezeHit + 1, 0xffff) : 1;
             }
             _gateMuted = frozen && !NoteSequence::gateFreezePlays(gateFreezeMode(position), _freezeHit);
+            if (frozen && _linkedTrackEngine->muxMultiLoop()) {
+                // the linked track plays a loop of 2+: every looped step plays, gate freeze filters by its pass
+                auto mode = gateFreezeMode(position);
+                hold = false;
+                _freezeHit = _linkedTrackEngine->muxLoopPass();
+                _gateMuted = mode != NoteSequence::GateFreezeMode::NoFreeze && !NoteSequence::gateFreezePlays(mode, _freezeHit);
+            }
             triggerStep(tick, linkData->divisor, false, hold);
             _gateMuted = false;
             _linkedLastStep = position;
@@ -188,24 +197,53 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
         uint32_t interval = _muxInterval;
 
         bool frozen = muxStep == MuxStep::Hold;
-        // a step with gate freeze NF ignores freeze: the track advances as if not frozen
-        bool hold = frozen && _sequenceState.step() >= 0 &&
-            gateFreezeMode(_sequenceState.step()) != NoteSequence::GateFreezeMode::NoFreeze;
-        velModInterval = interval;
-        // VEL / MOD hold for the whole freeze (muxStep only reports Hold on the mux pulses)
-        _velModHold = muxFrozen() && _sequenceState.step() >= 0 &&
-            gateFreezeMode(_sequenceState.step()) != NoteSequence::GateFreezeMode::NoFreeze;
+        auto isNoFreeze = [this] (int step) {
+            return step >= 0 && gateFreezeMode(step) == NoteSequence::GateFreezeMode::NoFreeze;
+        };
 
-        if (hold) {
+        // loops of 2-8 steps (doc/STUTTER_LOOP_SPEC.md, 2): a loop starts on a non-NF step (on an NF step the track
+        // keeps advancing until it lands on one), loop 1 stays the classic freeze below
+        LoopStep loopStep = LoopStep::None;
+        if (frozen) {
+            loopStep = muxLoopHold(_sequenceState, muxLoopLength(), !isNoFreeze(_sequenceState.step()), _currentStageRepeat);
+        }
+
+        // a step with gate freeze NF ignores freeze: the track advances as if not frozen
+        bool hold = frozen && loopStep == LoopStep::None && _sequenceState.step() >= 0 && !isNoFreeze(_sequenceState.step());
+        velModInterval = interval;
+        // VEL / MOD hold for the whole freeze (muxStep only reports Hold on the mux pulses), but follow the steps of a
+        // loop of 2+
+        _velModHold = muxFrozen() && !muxMultiLoop() && _sequenceState.step() >= 0 && !isNoFreeze(_sequenceState.step());
+
+        if (loopStep == LoopStep::Play) {
+            // loop of 2+: the looped step plays in full; gate freeze filters it by pass (hit = pass), NF plays every pass
+            int step = _sequenceState.step();
+            _freezeHit = _loop.pass;
+            _gateMuted = !isNoFreeze(step) && !NoteSequence::gateFreezePlays(gateFreezeMode(step), _loop.pass);
+            triggerStep(tick, interval);
+            _gateMuted = false;
+            velModRestart = true;
+        } else if (loopStep == LoopStep::Hold) {
+            // a loop shortened to 1 step: held like the classic freeze, hit = pass
+            _freezeHit = _loop.pass;
+            if (NoteSequence::gateFreezePlays(gateFreezeMode(_sequenceState.step()), _freezeHit)) {
+                triggerStep(tick, interval, false, true);
+            }
+        } else if (hold) {
             // freeze: position stays put, CV holds, the held step's gate is retriggered on the hits gate freeze lets through
             _freezeHit = std::min(_freezeHit + 1, 0xffff);
             if (NoteSequence::gateFreezePlays(gateFreezeMode(_sequenceState.step()), _freezeHit)) {
                 triggerStep(tick, interval, false, true);
             }
         } else if (muxStep != MuxStep::None) {
+            // a loop ended: continue after the step it started on
+            if (muxLoopEnd(_sequenceState)) {
+                _currentStageRepeat = _loop.returnStageRepeat;
+            }
             if (_currentStageRepeat == 1) {
                 _sequenceState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
             }
+            muxLoopPush(_sequenceState.step());
             recordStep(tick, interval);
 
             // arrival is hit 1; arriving while frozen (after an NF step, or the first step) filters the gate

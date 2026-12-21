@@ -4,6 +4,7 @@
 
 #include "EngineState.h"
 #include "MidiPort.h"
+#include "SequenceState.h"
 
 #include "model/Model.h"
 
@@ -110,6 +111,11 @@ public:
     // mux debug page: received pulses towards the next step (MuxSlave), and steps taken on the mux clock
     int muxPulseCount() const { return _muxPulseCount; }
     uint32_t muxSteps() const { return _muxSteps; }
+
+    // mux loop (doc/STUTTER_LOOP_SPEC.md, 2): true while this track plays a loop of 2 or more steps, and the
+    // current pass (1 = first), which is the gate freeze hit of every looped step
+    bool muxMultiLoop() const { return _loop.active && _loop.length >= 2; }
+    int muxLoopPass() const { return _loop.pass; }
     bool mute() const { return _trackState.mute(); }
     bool fill() const { return _trackState.fill(); }
     int fillAmount() const { return _trackState.fillAmount(); }
@@ -136,6 +142,47 @@ protected:
 
     // true while the mux section's freeze sequence is on
     bool muxFrozen() const;
+
+    // mux loops (doc/STUTTER_LOOP_SPEC.md, 2). Loop 1 is the classic freeze and is played by each engine's own hold
+    // code; a loop of 2-8 replays the last steps played. Fresh Loop 1 freezes don't use this state at all.
+    static constexpr int LoopHistorySize = 8;
+
+    struct MuxLoop {
+        uint8_t history[LoopHistorySize];  // last steps played, oldest first
+        uint8_t historyCount = 0;
+        bool active = false;
+        uint8_t start = 0;          // history index of the first loop step
+        uint8_t length = 0;         // steps in the loop (1 = hold the step at start)
+        uint8_t pos = 0;            // loop position played last
+        uint16_t pass = 0;          // current pass, 1 = first
+        uint32_t generation = 0;    // MuxEngine::loopGeneration() the loop belongs to
+        SequenceState returnState;  // position when the loop started: the track continues after it
+        uint8_t returnStageRepeat = 1;
+    };
+
+    enum class LoopStep {
+        None,       // no loop: the engine plays the pulse as before (advance, or classic Loop 1 hold)
+        Hold,       // loop of 1 (a loop shortened to 1 step): hold the step now set in the sequence state
+        Play,       // loop of 2+: play the step now set in the sequence state (a full step, not a retrigger)
+    };
+
+    // call on a Hold pulse, with the loop length this track uses (1 for tracks that only hold) and whether the
+    // current step may start a loop (false on a note track's NF step: the track keeps advancing). Sets the sequence
+    // state to the step to play.
+    LoopStep muxLoopHold(SequenceState &state, int loopLength, bool canStart, uint8_t stageRepeat);
+    // call on an Advance pulse before advancing: ends a running loop, restoring the position it started from.
+    // Returns true if a loop ended (the stage repeat to continue with is in _loop.returnStageRepeat).
+    bool muxLoopEnd(SequenceState &state);
+    // call after advancing to a new step
+    void muxLoopPush(int step);
+    // transport start: history cleared
+    void muxLoopReset() { _loop = MuxLoop(); }
+    // mux reset (tracks back to step 1): a running loop ends, the history is kept
+    void muxLoopStop() { _loop.active = false; }
+    // loop length the mux section asks for (1-8)
+    int muxLoopLength() const;
+
+    MuxLoop _loop;
 
     // ticks since the last mux step and current interval (in engine ticks)
     uint32_t _muxCounter = 0;

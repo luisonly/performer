@@ -78,6 +78,19 @@ public:
     void setManualFreeze(bool on) { _manualFreeze = on; }
     bool manualFreeze() const { return _manualFreeze; }
 
+    // live stutter (doc/STUTTER_LOOP_SPEC.md, 3): 0 = off, 1-8 = loop length, set by the UI while a track button is
+    // held. A freeze source on top of every other one; does nothing in MuxSlave (slaves follow the master's notes).
+    void setStutter(int length) { _stutter = clamp(length, 0, 8); }
+    int stutter() const { return _stutter; }
+    bool stutterActive() const { return _stutter > 0 && !remote(); }
+
+    // loops (doc/STUTTER_LOOP_SPEC.md, 2.6): length of the loop played while frozen, from the highest priority active
+    // source: live stutter, else 1 (classic freeze). Only meaningful while frozen().
+    int loopLength() const;
+    // changes whenever a new loop has to start while frozen (freeze start, length change): tracks restart their loop
+    // (updated on every call, so it never lags the freeze state, whichever engine ticks first)
+    uint32_t loopGeneration() const { updateLoopGeneration(); return _loopGeneration; }
+
     // octa freeze in (doc/OCTA_FREEZE_SPEC.md): last CC 48 >= threshold, while Octa In is on.
     // Forces freeze on top of every other source, also in MuxSlave. CC 48 received while stopped is ignored,
     // transport stop and switching Octa In off clear it.
@@ -171,6 +184,13 @@ private:
     int _routeClockValue = 0;
     bool _routeFreeze = false;
     volatile bool _manualFreeze = false;
+    volatile uint8_t _stutter = 0;
+
+    // loop generation: bumped when freeze starts or the loop length changes while frozen
+    void updateLoopGeneration() const;
+    mutable uint32_t _loopGeneration = 0;
+    mutable bool _loopLastFrozen = false;
+    mutable uint8_t _loopLastLength = 1;
 
     // octa freeze in state, and time (s) incoming CC 48 is ignored after sending one (feedback loop protection)
     bool receiveOcta(MidiPort port, const MidiMessage &message);

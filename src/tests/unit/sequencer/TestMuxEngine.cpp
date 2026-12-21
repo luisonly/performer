@@ -3298,4 +3298,154 @@ UNIT_TEST("MuxEngine") {
         project.clockSetup().setMode(ClockSetup::Mode::Auto);
         h.simulator->wait(10);
     }
+
+    // doc/STUTTER_LOOP_SPEC.md, 2: loops of the last N steps
+    struct LoopRun {
+        std::vector<std::pair<uint32_t, int>> gateSteps;    // gate rise tick, step playing
+        std::vector<std::pair<uint32_t, float>> cvs;
+        std::vector<uint32_t> clockOut;
+    };
+    // track 1 note track (16 steps, step 2 at tick 96, one step every 48 ticks), stutter set / released at given ticks
+    auto loopRun = [] (Harness &h, std::vector<std::pair<uint32_t, int>> stutterAt, uint32_t until,
+                       std::function<void(NoteSequence &)> setup = nullptr) {
+        h.project().clear();
+        h.setupNoteTracks();
+        if (setup) setup(h.project().noteSequence(0, 0));
+        h.simulator->wait(10);
+        LoopRun result;
+        GateRecorder r { 0 };
+        size_t next = 0;
+        h.run(until, [&] (uint32_t tick) {
+            while (next < stutterAt.size() && stutterAt[next].first <= tick) {
+                h.engine().muxEngine().setStutter(stutterAt[next].second);
+                ++next;
+            }
+            size_t before = r.rises.size();
+            r.observe(h, tick);
+            if (r.rises.size() != before) {
+                result.gateSteps.push_back({ tick, h.trackEngine(0).as<NoteTrackEngine>().currentStep() });
+            }
+        });
+        h.engine().muxEngine().setStutter(0);
+        return result;
+    };
+    auto stepsBetween = [] (const LoopRun &run, uint32_t from, uint32_t to) {
+        std::vector<int> result;
+        for (auto &g : run.gateSteps) if (g.first >= from && g.first < to) result.push_back(g.second);
+        return result;
+    };
+    auto printSteps = [] (const char *name, const std::vector<int> &steps) {
+        printf("%s:", name);
+        for (int s : steps) printf(" %d", s);
+        printf("\n");
+    };
+
+    CASE("loop: stutter 3 replays the last 3 steps, then continues after the step it started on") {
+        Harness &h = harness();
+        // steps 0..5 at 0..240, stutter 3 from tick 250: loop of 3, 4, 5 from 288, released at 500
+        auto run = loopRun(h, { { 250, 3 }, { 500, 0 } }, 48 * 14);
+        auto steps = stepsBetween(run, 0, 48 * 14);
+        printSteps("stutter 3", steps);
+        std::vector<int> expected = { 0, 1, 2, 3, 4, 5, 3, 4, 5, 3, 4, 6, 7, 8 };
+        expectEqual(steps.size(), expected.size());
+        for (size_t i = 0; i < steps.size() && i < expected.size(); ++i) expectEqual(steps[i], expected[i]);
+    }
+
+    CASE("loop: stutter 1 is the classic freeze, a length change starts a new loop at the step playing") {
+        Harness &h = harness();
+        auto run = loopRun(h, { { 250, 1 }, { 400, 0 } }, 48 * 12);
+        auto steps = stepsBetween(run, 0, 48 * 12);
+        printSteps("stutter 1", steps);
+        std::vector<int> expected1 = { 0, 1, 2, 3, 4, 5, 5, 5, 5, 6, 7, 8 };
+        expectEqual(steps.size(), expected1.size());
+        for (size_t i = 0; i < steps.size() && i < expected1.size(); ++i) expectEqual(steps[i], expected1[i]);
+
+        // loop of 4 (2, 3, 4, 5) from 288; at 400 (step 4 playing, entered at 384) length 2: 3, 4, 3, 4 ...
+        run = loopRun(h, { { 250, 4 }, { 400, 2 }, { 600, 0 } }, 48 * 16);
+        steps = stepsBetween(run, 0, 48 * 16);
+        printSteps("stutter 4 -> 2", steps);
+        std::vector<int> expected2 = { 0, 1, 2, 3, 4, 5, 2, 3, 4, 3, 4, 3, 4, 6, 7, 8 };
+        expectEqual(steps.size(), expected2.size());
+        for (size_t i = 0; i < steps.size() && i < expected2.size(); ++i) expectEqual(steps[i], expected2[i]);
+    }
+
+    CASE("loop: right after start, the loop holds the steps played so far") {
+        Harness &h = harness();
+        // stutter 8 before the first step: step 0 holds (nothing to loop yet)... then a loop of 2 once step 1 played
+        auto run = loopRun(h, { { 60, 8 }, { 300, 0 } }, 48 * 9);
+        auto steps = stepsBetween(run, 0, 48 * 9);
+        printSteps("stutter 8 early", steps);
+        std::vector<int> expected = { 0, 1, 0, 1, 0, 1, 0, 2, 3 };
+        expectEqual(steps.size(), expected.size());
+        for (size_t i = 0; i < steps.size() && i < expected.size(); ++i) expectEqual(steps[i], expected[i]);
+    }
+
+    CASE("loop: gate freeze counts passes (Od: every looped step plays on odd passes), NF plays like D") {
+        Harness &h = harness();
+        using Mode = NoteSequence::GateFreezeMode;
+        // loop of 3, 4, 5 from 288 (3 passes), step 4 Od, step 3 NF
+        auto run = loopRun(h, { { 250, 3 }, { 700, 0 } }, 48 * 17, [] (NoteSequence &s) {
+            s.step(4).setGateFreeze(Mode::Odd);
+            s.step(3).setGateFreeze(Mode::NoFreeze);
+        });
+        auto steps = stepsBetween(run, 288, 720);
+        printSteps("loop od / nf", steps);
+        // pass 1: 3 4 5, pass 2: 3 - 5, pass 3: 3 4 5
+        std::vector<int> expected = { 3, 4, 5, 3, 5, 3, 4, 5 };
+        expectEqual(steps.size(), expected.size());
+        for (size_t i = 0; i < steps.size() && i < expected.size(); ++i) expectEqual(steps[i], expected[i]);
+    }
+
+    CASE("loop: an NF step when the loop would start: the track advances until a step that freezes") {
+        Harness &h = harness();
+        using Mode = NoteSequence::GateFreezeMode;
+        // step 5 (playing at 250) NF: frozen from 250, step 6 plays at 288, the loop starts on step 6: 4 5 6
+        auto run = loopRun(h, { { 250, 3 }, { 600, 0 } }, 48 * 15, [] (NoteSequence &s) {
+            s.step(5).setGateFreeze(Mode::NoFreeze);
+        });
+        auto steps = stepsBetween(run, 0, 48 * 15);
+        printSteps("loop nf start", steps);
+        std::vector<int> expected = { 0, 1, 2, 3, 4, 5, 6, 4, 5, 6, 4, 5, 6, 7, 8 };
+        expectEqual(steps.size(), expected.size());
+        for (size_t i = 0; i < steps.size() && i < expected.size(); ++i) expectEqual(steps[i], expected[i]);
+    }
+
+    CASE("loop: a curve track loops too, the looped curves play (not flat)") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().setTrackMode(2, Track::TrackMode::Curve);
+        h.simulator->wait(10);
+        auto &curve = h.project().curveSequence(2, 0);
+        curve.setLastStep(15);
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+            curve.step(s).setShape(Curve::RampUp);
+            curve.step(s).setMin(s * 8);
+            curve.step(s).setMax(s * 8 + 8);
+        }
+        h.simulator->wait(10);
+        std::vector<std::pair<uint32_t, int>> curveSteps;
+        std::vector<float> during;
+        int lastStep = -2;
+        h.run(48 * 13, [&] (uint32_t tick) {
+            if (tick == 250) h.engine().muxEngine().setStutter(2);
+            if (tick == 500) h.engine().muxEngine().setStutter(0);
+            int step = h.trackEngine(2).as<CurveTrackEngine>().currentStep();
+            if (step != lastStep) curveSteps.push_back({ tick, step });
+            lastStep = step;
+            if (tick >= 300 && tick < 330) during.push_back(h.trackEngine(2).cvOutput(0));
+        });
+        h.engine().muxEngine().setStutter(0);
+        printf("curve steps:");
+        for (auto &c : curveSteps) printf(" %u:%d", c.first, c.second);
+        printf("\n");
+        // loop 4, 5 from 288 until released at 500 -> step 6 at 528
+        std::vector<int> expected = { 0, 1, 2, 3, 4, 5, 4, 5, 4, 5, 4, 6 };
+        std::vector<int> steps;
+        for (auto &c : curveSteps) if (c.second >= 0) steps.push_back(c.second);
+        expectTrue(steps.size() >= expected.size());
+        for (size_t i = 0; i < steps.size() && i < expected.size(); ++i) expectEqual(steps[i], expected[i]);
+        // the looped curve ramps
+        expectTrue(!during.empty() && during.back() > during.front());
+    }
 }

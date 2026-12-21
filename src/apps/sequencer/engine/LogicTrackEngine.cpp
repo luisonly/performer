@@ -165,6 +165,7 @@ void LogicTrackEngine::reset() {
     _freeRelativeTick = 0;
     _currentStageRepeat = 1;
     resetMuxClock();
+    muxLoopReset();
     _sequenceState.reset();
     _currentStep = -1;
     _prevCondition = false;
@@ -193,6 +194,7 @@ void LogicTrackEngine::restart() {
     _freeRelativeTick = 0;
     _currentStageRepeat = 1;
     resetMuxClock();
+    muxLoopStop();
     _sequenceState.reset();
     _currentStep = -1;
 }
@@ -229,7 +231,7 @@ TrackEngine::TickResult LogicTrackEngine::tick(uint32_t tick) {
         if (linkData->relativeTick % linkData->divisor == 0) {
             recordStep(tick, linkData->divisor);
             // linked to a mux clocked track that is frozen: hold the step, retrigger its gate only
-            bool hold = usesMuxClock() && muxFrozen() && _currentStep >= 0;
+            bool hold = usesMuxClock() && muxFrozen() && _currentStep >= 0 && !_linkedTrackEngine->muxMultiLoop();
             triggerStep(tick, linkData->divisor, false, hold);
         }
     } else if (usesMuxClock()) {
@@ -237,13 +239,27 @@ TrackEngine::TickResult LogicTrackEngine::tick(uint32_t tick) {
         auto muxStep = muxTick();
         uint32_t interval = _muxInterval;
 
+        LoopStep loopStep = LoopStep::None;
         if (muxStep == MuxStep::Hold && _sequenceState.step() >= 0) {
+            loopStep = muxLoopHold(_sequenceState, muxLoopLength(), true, _currentStageRepeat);
+        }
+
+        if (loopStep == LoopStep::Play) {
+            // loop of 2+ (doc/STUTTER_LOOP_SPEC.md, 2): each looped step plays once per pass
+            triggerStep(tick, interval);
+        } else if (muxStep == MuxStep::Hold && _sequenceState.step() >= 0) {
             // freeze: position stays put, CV holds, the held step's gate is retriggered
             triggerStep(tick, interval, false, true);
         } else if (muxStep != MuxStep::None) {
+            // a loop ended: continue after the step it started on
+            if (muxLoopEnd(_sequenceState)) {
+                _currentStageRepeat = _loop.returnStageRepeat;
+            }
             if (_currentStageRepeat == 1) {
                 _sequenceState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
             }
+
+            muxLoopPush(_sequenceState.step());
 
             const auto &step = sequence.step(_sequenceState.step());
             bool isLastStageStep = (int(step.stageRepeats() + 1) - int(_currentStageRepeat)) <= 0;

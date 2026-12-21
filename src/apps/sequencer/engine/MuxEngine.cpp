@@ -50,6 +50,7 @@ bool MuxEngine::tick(uint32_t tick) {
         // local mux section bypassed, nothing is sent
         allNotesOff();
         bool reset = tickRemote(tick);
+        updateLoopGeneration();
         // clock outputs follow the received notes, pulse width capped by the time between the last two clock notes
         bool start = _startPending;
         _startPending = false;
@@ -81,6 +82,7 @@ bool MuxEngine::tick(uint32_t tick) {
         _pulseStarted = false;
     }
 
+    updateLoopGeneration();
     tickMidi(muxReset);
 
     bool start = _startPending;
@@ -127,6 +129,23 @@ void MuxEngine::tickClockSequenceHeld(uint32_t tick) {
     }
 }
 
+int MuxEngine::loopLength() const {
+    if (stutterActive()) {
+        return _stutter;
+    }
+    return 1;
+}
+
+void MuxEngine::updateLoopGeneration() const {
+    bool frozen = this->frozen();
+    int length = loopLength();
+    if (frozen && (!_loopLastFrozen || length != _loopLastLength)) {
+        ++_loopGeneration;
+    }
+    _loopLastFrozen = frozen;
+    _loopLastLength = length;
+}
+
 int MuxEngine::clockValue() const {
     // a Mux Clock route overrides the clock speed sequence (which keeps running in the background)
     if (_routeClockValue > 0) {
@@ -151,9 +170,9 @@ bool MuxEngine::frozen(bool includeOcta) const {
         // the last freeze state received, applied while clock notes arrive; manual and octa freeze on top
         return (_remoteFrozen && !_remoteTimedOut) || _manualFreeze || octa;
     }
-    // a Mux Freeze route above its threshold, manual freeze or octa freeze in forces freeze, ignoring the freeze
-    // probability
-    if (_routeFreeze || _manualFreeze || octa) {
+    // a Mux Freeze route above its threshold, manual freeze, live stutter or octa freeze in forces freeze, ignoring
+    // the freeze probability
+    if (_routeFreeze || _manualFreeze || _stutter > 0 || octa) {
         return true;
     }
     int step = _freezeState.step();

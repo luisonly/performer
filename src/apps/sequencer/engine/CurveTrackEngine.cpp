@@ -40,6 +40,7 @@ static bool evalGate(const CurveSequence::Step &step, int probabilityBias) {
 
 void CurveTrackEngine::reset() {
     resetMuxClock();
+    muxLoopReset();
     _muxPhase = 0;
     _sequenceState.reset();
     _currentStep = -1;
@@ -64,6 +65,7 @@ void CurveTrackEngine::releaseGates() {
 
 void CurveTrackEngine::restart() {
     resetMuxClock();
+    muxLoopStop();
     _muxPhase = 0;
     _sequenceState.reset();
     _currentStep = -1;
@@ -79,8 +81,9 @@ TrackEngine::TickResult CurveTrackEngine::tick(uint32_t tick) {
         _linkData = *linkData;
         _sequenceState = *linkData->sequenceState;
 
-        // linked to a mux clocked track that is frozen: hold position and output, retrigger gates only
-        bool hold = usesMuxClock() && muxFrozen() && _currentStep >= 0;
+        // linked to a mux clocked track that is frozen: hold position and output, retrigger gates only; a linked
+        // track playing a loop of 2+ is followed step by step (doc/STUTTER_LOOP_SPEC.md, 2.4)
+        bool hold = usesMuxClock() && muxFrozen() && _currentStep >= 0 && !_linkedTrackEngine->muxMultiLoop();
 
         if (!hold) {
             updateRecording(linkData->relativeTick, linkData->divisor);
@@ -98,15 +101,27 @@ TrackEngine::TickResult CurveTrackEngine::tick(uint32_t tick) {
         auto muxStep = muxTick();
         uint32_t interval = _muxInterval;
         bool started = _sequenceState.step() >= 0;
-        bool holding = started && muxFrozen();
+
+        LoopStep loopStep = LoopStep::None;
+        if (muxStep == MuxStep::Hold && started) {
+            loopStep = muxLoopHold(_sequenceState, muxLoopLength(), true, 1);
+        }
+        // a loop of 2+ plays its curves, loop 1 holds flat
+        bool holding = started && muxFrozen() && !muxMultiLoop();
 
         if (muxStep == MuxStep::Advance || (muxStep == MuxStep::Hold && !started)) {
-            // record the step that just ended, then advance
+            // record the step that just ended, then advance (after a loop: from the step it started on)
             updateRecording(0, interval);
             _muxPhase = 0;
+            muxLoopEnd(_sequenceState);
             _sequenceState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+            muxLoopPush(_sequenceState.step());
             triggerStep(tick, interval);
             holding = false;
+        } else if (loopStep == LoopStep::Play) {
+            // loop of 2+: the looped step plays its curve from the start
+            _muxPhase = 0;
+            triggerStep(tick, interval);
         } else if (muxStep == MuxStep::Hold) {
             // freeze: retrigger the held step's gates
             triggerStep(tick, interval, true);

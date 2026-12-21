@@ -35,3 +35,67 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
 bool TrackEngine::muxFrozen() const {
     return _engine.muxEngine().frozen();
 }
+
+int TrackEngine::muxLoopLength() const {
+    return _engine.muxEngine().loopLength();
+}
+
+TrackEngine::LoopStep TrackEngine::muxLoopHold(SequenceState &state, int loopLength, bool canStart, uint8_t stageRepeat) {
+    uint32_t generation = _engine.muxEngine().loopGeneration();
+    loopLength = clamp(loopLength, 1, LoopHistorySize);
+
+    if (!_loop.active) {
+        // a fresh Loop 1 is the classic freeze, played by the engine; a loop needs a step to start on
+        if (loopLength < 2 || !canStart || state.step() < 0 || _loop.historyCount == 0) {
+            return LoopStep::None;
+        }
+        // the last loopLength steps played, ending with the current one
+        _loop.active = true;
+        _loop.returnState = state;
+        _loop.returnStageRepeat = stageRepeat;
+        _loop.length = std::min<int>(loopLength, _loop.historyCount);
+        _loop.start = _loop.historyCount - _loop.length;
+        _loop.pos = 0;
+        _loop.pass = 1;
+        _loop.generation = generation;
+    } else if (generation != _loop.generation) {
+        // new length or new loop values while looping: the last steps of the history ending at the step now playing
+        // (the track still continues after the step the first loop started on)
+        int current = _loop.start + _loop.pos;
+        _loop.length = std::min(loopLength, current + 1);
+        _loop.start = current + 1 - _loop.length;
+        _loop.pos = 0;
+        _loop.pass = 1;
+        _loop.generation = generation;
+    } else {
+        if (++_loop.pos >= _loop.length) {
+            _loop.pos = 0;
+            _loop.pass = std::min(_loop.pass + 1, 0xffff);
+        }
+    }
+
+    state.setStep(_loop.history[_loop.start + _loop.pos]);
+    return _loop.length >= 2 ? LoopStep::Play : LoopStep::Hold;
+}
+
+bool TrackEngine::muxLoopEnd(SequenceState &state) {
+    if (!_loop.active) {
+        return false;
+    }
+    _loop.active = false;
+    state = _loop.returnState;
+    return true;
+}
+
+void TrackEngine::muxLoopPush(int step) {
+    if (step < 0) {
+        return;
+    }
+    if (_loop.historyCount == LoopHistorySize) {
+        for (int i = 1; i < LoopHistorySize; ++i) {
+            _loop.history[i - 1] = _loop.history[i];
+        }
+        --_loop.historyCount;
+    }
+    _loop.history[_loop.historyCount++] = step;
+}
