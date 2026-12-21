@@ -42,6 +42,10 @@ bool MidiParser::feed(uint8_t data) {
                 break;
             }
         } else if (MidiMessage::isChannelMessage(data)) {
+            if (_dataIndex > 0) {
+                // the previous message was cut short
+                ++_errors;
+            }
             _recvSystemExclusive = false;
             // update running status
             _status = data;
@@ -55,7 +59,10 @@ bool MidiParser::feed(uint8_t data) {
         // DBG("data %d data length %d", _dataIndex, _dataLength);
         if (_recvSystemExclusive) {
             // TODO add to buffer
-        } else if (_dataLength > 0) {
+        } else if (_dataLength == 0) {
+            // data byte without a status
+            ++_errors;
+        } else {
             _data[_dataIndex++] = data;
             if (_dataIndex == _dataLength) {
                 _dataIndex = 0;

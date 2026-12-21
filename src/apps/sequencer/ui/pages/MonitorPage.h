@@ -25,12 +25,16 @@ private:
     void drawCvOut(Canvas &canvas);
     void drawMidi(Canvas &canvas);
     void drawStats(Canvas &canvas);
+#if CONFIG_ENABLE_MUX_DEBUG
+    void drawMux(Canvas &canvas);
+#endif
 
     enum class Mode : uint8_t {
         CvIn,
         CvOut,
         Midi,
         Stats,
+        Mux,
     };
 
     Mode _mode = Mode::CvIn;

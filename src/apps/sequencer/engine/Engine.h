@@ -59,6 +59,7 @@ public:
         uint32_t uptime;
         uint32_t midiRxOverflow;
         uint32_t usbMidiRxOverflow;
+        uint32_t midiParserErrors;
     };
 
     Engine(Model &model, ClockTimer &clockTimer, Adc &adc, Dac &dac, Dio &dio, GateOutput &gateOutput, Midi &midi, UsbMidi &usbMidi);

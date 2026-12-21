@@ -18,6 +18,7 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
         _muxPulseCount = 0;
         _muxCounter = 0;
         _muxStarted = true;
+        ++_muxSteps;
         return muxEngine.frozen() ? MuxStep::Hold : MuxStep::Advance;
     }
 
@@ -27,6 +28,7 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
 
     _muxCounter = 0;
     _muxStarted = true;
+    ++_muxSteps;
     return muxEngine.frozen() ? MuxStep::Hold : MuxStep::Advance;
 }
 

@@ -20,6 +20,7 @@ public:
     void setRecvFilter(RecvFilter filter);
 
     uint32_t rxOverflow() const { return _rxOverflow; }
+    uint32_t parserErrors() const { return _midiParser.errors(); }
 
     void handleIrq();
 private:

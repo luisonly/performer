@@ -249,6 +249,12 @@ void MuxEngine::tickOutputs(bool reset, bool pulse, bool frozen, uint32_t interv
 }
 
 void MuxEngine::noteOn(MuxMidiConfig::Control control) {
+    if (control == MuxMidiConfig::Clock) {
+        ++_stats.sentClockOns;
+        if (_sounding[control].ports) {
+            ++_stats.sentOnWhileOn;
+        }
+    }
     // a note still sounding (interval shortened below the note length) is released first
     noteOff(control);
 
@@ -267,6 +273,9 @@ void MuxEngine::noteOn(MuxMidiConfig::Control control) {
 void MuxEngine::noteOff(MuxMidiConfig::Control control) {
     auto &sounding = _sounding[control];
     if (sounding.ports) {
+        if (control == MuxMidiConfig::Clock) {
+            ++_stats.sentClockOffs;
+        }
         send(sounding.ports, MidiMessage::makeNoteOff(sounding.channel, sounding.note));
         sounding.ports = 0;
         sounding.offCountdown = 0;
@@ -384,6 +393,7 @@ bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
     if (message.isNoteOn()) {
         switch (control) {
         case MuxMidiConfig::Clock:
+            ++_stats.clockOns;
             // time between clock notes sets the timeout, so slow clock speeds never time out
             if (_remoteHaveClock) {
                 _remoteGap = std::min(_remoteSilence, float(MaxRemoteGap));
@@ -392,23 +402,32 @@ bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
             _remoteSilence = 0.f;
             _remoteTimedOut = false;
             // pulses only count while the local transport runs (started by MIDI start)
-            if (running && _remotePendingPulses < MaxPendingPulses) {
+            if (!running) {
+                ++_stats.clockOnsStopped;
+            } else if (_remotePendingPulses < MaxPendingPulses) {
                 ++_remotePendingPulses;
+            } else {
+                ++_stats.clockOnsDropped;
             }
             break;
         case MuxMidiConfig::Reset:
+            ++_stats.resetOns;
             if (running) {
                 _remoteResetPending = true;
             }
             break;
         case MuxMidiConfig::Freeze:
+            ++_stats.freezeOns;
             _remoteFrozen = true;
             break;
         default:
             break;
         }
     } else if (control == MuxMidiConfig::Freeze) {
+        ++_stats.freezeOffs;
         _remoteFrozen = false;
+    } else if (control == MuxMidiConfig::Clock) {
+        ++_stats.clockOffs;
     }
 
     // note on and note off of a control note are always consumed, so they never reach tracks, routing or recording
@@ -419,10 +438,14 @@ bool MuxEngine::tickRemote(uint32_t tick) {
     // reset before the pulse of the same tick: restarted tracks play their first step on this pulse
     bool reset = _remoteResetPending;
     _remoteResetPending = false;
+    if (reset) {
+        ++_stats.resets;
+    }
 
     // one received pulse per engine tick
     _remotePulse = _remotePendingPulses > 0;
     if (_remotePulse) {
+        ++_stats.pulses;
         --_remotePendingPulses;
         if (_remoteLastPulseValid && tick > _remoteLastPulseTick) {
             _remotePeriod = tick - _remoteLastPulseTick;
@@ -456,6 +479,7 @@ void MuxEngine::update(float dt) {
         // clock notes stopped arriving (e.g. cable unplugged): nothing may hang. The received
         // freeze state is kept and applies again when clock notes come back, because the master
         // sends freeze only when it changes.
+        ++_stats.timeouts;
         releaseRemote(true);
     }
 }

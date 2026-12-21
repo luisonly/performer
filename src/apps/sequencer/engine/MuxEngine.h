@@ -101,6 +101,34 @@ public:
         return uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit * muxDiv;
     }
 
+    // diagnostics for the mux debug page and the tests: what was received (MuxSlave) and sent (master)
+    struct Stats {
+        // MuxSlave receive
+        uint32_t clockOns = 0;          // clock note-ons received
+        uint32_t clockOffs = 0;         // clock note-offs received
+        uint32_t clockOnsStopped = 0;   // clock note-ons received while the local transport was stopped (not counted)
+        uint32_t clockOnsDropped = 0;   // clock note-ons dropped because too many pulses were pending
+        uint32_t resetOns = 0;          // reset note-ons received
+        uint32_t freezeOns = 0;         // freeze note-ons received
+        uint32_t freezeOffs = 0;        // freeze note-offs received
+        uint32_t pulses = 0;            // pulses applied to the tracks
+        uint32_t resets = 0;            // resets applied to the tracks
+        uint32_t timeouts = 0;          // no-clock timeouts fired
+        // master send
+        uint32_t sentClockOns = 0;
+        uint32_t sentClockOffs = 0;
+        uint32_t sentOnWhileOn = 0;     // clock note-ons sent while the previous clock note was still on
+    };
+    const Stats &stats() const { return _stats; }
+    void clearStats() { _stats = Stats(); }
+
+    // MuxSlave state for the debug page
+    float remoteSilence() const { return _remoteSilence; }
+    bool remoteTimedOut() const { return _remoteTimedOut; }
+    bool remoteFrozen() const { return _remoteFrozen; }
+    int remotePendingPulses() const { return _remotePendingPulses; }
+    uint32_t remotePeriod() const { return _remotePeriod; }
+
     // currently playing steps (-1 when not playing)
     int clockStep() const { return _clockState.step(); }
     int freezeStep() const { return _freezeState.step(); }
@@ -198,4 +226,6 @@ private:
     static constexpr float MaxRemoteGap = 60.f;
     bool _remoteHaveClock = false; // a clock note was received since the last reset
     float _remoteGap = 0.f;        // seconds between the last two clock notes
+
+    Stats _stats;
 };

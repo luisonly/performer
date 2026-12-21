@@ -78,6 +78,14 @@ public:
     void slaveReset(int slave);
     void slaveHandleMidi(int slave, uint8_t msg);
 
+    // MuxSlave: MIDI start / stop / continue received (mux debug page)
+    struct MuxSlaveStats {
+        uint32_t starts = 0;
+        uint32_t stops = 0;
+        uint32_t continues = 0;
+    };
+    const MuxSlaveStats &muxSlaveStats() const { return _muxSlaveStats; }
+
     // Clock output
     void outputConfigure(int divisor, int pulse);
     void outputConfigureSwing(int swing);
@@ -170,4 +178,5 @@ private:
     float _slaveBpmFiltered = 0.f;
     MovingAverage<float, 4> _slaveBpmAvg;
     float _slaveBpm = 0.f;
+    MuxSlaveStats _muxSlaveStats;
 };

@@ -70,6 +70,10 @@
 #define CONFIG_NOTE_MONITORING          0
 
 
+// Mux debug (MuxSlave "stops reacting" investigation): set to 0 to remove the MUX mode (F5) of the Monitor page
+// (page + S8), which shows the mux receive / send counters live. The counters themselves are always kept.
+#define CONFIG_ENABLE_MUX_DEBUG         1
+
 // Asteroids easter egg (Project page, page + S16): removed to save RAM and flash. To bring it back, define this
 // and add asteroids/Asteroids.cpp and ui/pages/AsteroidsPage.cpp back to CMakeLists.txt.
 // #define CONFIG_ENABLE_ASTEROIDS

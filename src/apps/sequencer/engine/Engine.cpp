@@ -445,7 +445,8 @@ Engine::Stats Engine::stats() const {
     return {
         .uptime = os::ticks() / os::time::ms(1000),
         .midiRxOverflow = _midi.rxOverflow(),
-        .usbMidiRxOverflow = _usbMidi.rxOverflow()
+        .usbMidiRxOverflow = _usbMidi.rxOverflow(),
+        .midiParserErrors = _midi.parserErrors()
     };
 }
 

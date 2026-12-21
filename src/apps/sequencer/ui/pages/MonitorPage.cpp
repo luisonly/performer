@@ -4,6 +4,11 @@
 
 #include "engine/CvInput.h"
 #include "engine/CvOutput.h"
+#include "engine/NoteTrackEngine.h"
+#include "engine/CurveTrackEngine.h"
+#include "engine/LogicTrackEngine.h"
+#include "engine/StochasticEngine.h"
+#include "engine/ArpTrackEngine.h"
 
 #include "core/utils/StringBuilder.h"
 
@@ -12,9 +17,14 @@ enum class Function {
     CvOut   = 1,
     Midi    = 2,
     Stats   = 3,
+    Mux     = 4,
 };
 
+#if CONFIG_ENABLE_MUX_DEBUG
+static const char *functionNames[] = { "CV IN", "CV OUT", "MIDI", "STATS", "MUX" };
+#else
 static const char *functionNames[] = { "CV IN", "CV OUT", "MIDI", "STATS", nullptr };
+#endif
 
 static void formatMidiMessage(StringBuilder &eventStr, StringBuilder &dataStr, const MidiMessage &msg) {
     if (msg.isChannelMessage()) {
@@ -107,6 +117,11 @@ void MonitorPage::draw(Canvas &canvas) {
     case Mode::Stats:
         drawStats(canvas);
         break;
+    case Mode::Mux:
+#if CONFIG_ENABLE_MUX_DEBUG
+        drawMux(canvas);
+#endif
+        break;
     }
 }
 
@@ -133,6 +148,11 @@ void MonitorPage::keyPress(KeyPressEvent &event) {
             break;
         case Function::Stats:
             _mode = Mode::Stats;
+            break;
+        case Function::Mux:
+#if CONFIG_ENABLE_MUX_DEBUG
+            _mode = Mode::Mux;
+#endif
             break;
         }
     }
@@ -226,3 +246,66 @@ void MonitorPage::drawStats(Canvas &canvas) {
     }
 
 }
+
+#if CONFIG_ENABLE_MUX_DEBUG
+// mux receive (MuxSlave) and send counters, MIDI start / stop / continue received, parser errors, receive overflows,
+// and per mux track: received pulses towards the next step / mux div, current step
+void MonitorPage::drawMux(Canvas &canvas) {
+    const auto &mux = _engine.muxEngine();
+    const auto &st = mux.stats();
+    const auto &cs = _engine.clock().muxSlaveStats();
+    auto stats = _engine.stats();
+
+    // the footer is left out to make room: F1-F5 still switch modes
+    canvas.setColor(Color::None);
+    canvas.fillRect(0, 10, Width, Height - 10);
+    canvas.setColor(Color::Bright);
+
+    int y = 17;
+    auto line = [&] (const char *text) {
+        canvas.drawText(2, y, text);
+        y += 7;
+    };
+
+    FixedStringBuilder<64> str;
+    str("RUN %d  TIMEOUT %d (%d.%dS)  FRZ %d  PEND %d  AGE %dMS", int(_engine.state().running()), int(mux.remoteTimedOut()),
+        int(mux.remoteTimeout()), int(mux.remoteTimeout() * 10) % 10, int(mux.frozen()), mux.remotePendingPulses(),
+        int(std::min(mux.remoteSilence(), 99.f) * 1000));
+    line(str);
+    str.reset();
+    str("CLK ON %u OFF %u  STOPPED %u  DROP %u", unsigned(st.clockOns), unsigned(st.clockOffs),
+        unsigned(st.clockOnsStopped), unsigned(st.clockOnsDropped));
+    line(str);
+    str.reset();
+    str("PULSE %u  RST %u/%u  FRZ %u/%u  TO %u  PER %u", unsigned(st.pulses), unsigned(st.resets), unsigned(st.resetOns),
+        unsigned(st.freezeOns), unsigned(st.freezeOffs), unsigned(st.timeouts), unsigned(mux.remotePeriod()));
+    line(str);
+    str.reset();
+    str("START %u STOP %u CONT %u  PARSE ERR %u  OVF %u", unsigned(cs.starts), unsigned(cs.stops), unsigned(cs.continues),
+        unsigned(stats.midiParserErrors), unsigned(stats.midiRxOverflow));
+    line(str);
+    str.reset();
+    str("TX CLK ON %u OFF %u  ON WHILE ON %u", unsigned(st.sentClockOns), unsigned(st.sentClockOffs), unsigned(st.sentOnWhileOn));
+    line(str);
+
+    for (int track = 0; track < CONFIG_TRACK_COUNT; ++track) {
+        const auto &trackEngine = _engine.trackEngine(track);
+        int step = -1;
+        switch (trackEngine.trackMode()) {
+        case Track::TrackMode::Note:        step = trackEngine.as<NoteTrackEngine>().currentStep(); break;
+        case Track::TrackMode::Curve:       step = trackEngine.as<CurveTrackEngine>().currentStep(); break;
+        case Track::TrackMode::Logic:       step = trackEngine.as<LogicTrackEngine>().currentStep(); break;
+        case Track::TrackMode::Stochastic:  step = trackEngine.as<StochasticEngine>().currentStep(); break;
+        case Track::TrackMode::Arp:         step = trackEngine.as<ArpTrackEngine>().currentStep(); break;
+        default: break;
+        }
+        str.reset();
+        if (trackEngine.usesMuxClock()) {
+            str("%d %d/%d S%d", track + 1, trackEngine.muxPulseCount(), _project.track(track).muxDiv(), step + 1);
+        } else {
+            str("%d TRACK", track + 1);
+        }
+        canvas.drawText(2 + (track % 4) * 64, y + (track / 4) * 7, str);
+    }
+}
+#endif

@@ -106,6 +106,10 @@ public:
     }
 
     int pattern() const { return _trackState.pattern(); }
+
+    // mux debug page: received pulses towards the next step (MuxSlave), and steps taken on the mux clock
+    int muxPulseCount() const { return _muxPulseCount; }
+    uint32_t muxSteps() const { return _muxSteps; }
     bool mute() const { return _trackState.mute(); }
     bool fill() const { return _trackState.fill(); }
     int fillAmount() const { return _trackState.fillAmount(); }
@@ -139,6 +143,7 @@ protected:
     bool _muxStarted = false;
     // MuxSlave: received pulses since the last step
     uint8_t _muxPulseCount = 0;
+    uint32_t _muxSteps = 0;
 
     Engine &_engine;
     Model &_model;

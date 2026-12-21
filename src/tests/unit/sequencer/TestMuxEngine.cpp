@@ -2958,4 +2958,273 @@ UNIT_TEST("MuxEngine") {
         project.clear();
         h.simulator->wait(10);
     }
+
+    //----------------------------------------
+    // MuxSlave stress (slave stops reacting after a while): a generated master feed with varied play.
+    // MUX_STRESS_MINUTES sets the simulated length (default 3 minutes).
+    //----------------------------------------
+
+    CASE("MuxSlave stress: varied clock / reset / freeze / gaps / real-time bytes, the slave never stays stuck") {
+        Harness &h = midiHarness();
+        auto &project = h.project();
+        auto &cfg = project.muxSection().midi();
+        auto &mux = h.engine().muxEngine();
+        project.clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        // mux div: track 1 = 1 (stuck detector), the others vary
+        const int divs[CONFIG_TRACK_COUNT] = { 1, 2, 3, 4, 5, 8, 13, 16 };
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) project.track(t).setMuxDiv(divs[t]);
+        h.simulator->wait(10);
+
+        int minutes = 3;
+        if (const char *env = getenv("MUX_STRESS_MINUTES")) minutes = std::max(1, atoi(env));
+        const uint64_t totalMs = uint64_t(minutes) * 60000;
+
+        const int channel = cfg.inChannel();
+        const int clockNote = cfg.inNote(MuxMidiConfig::Clock);
+        const int resetNote = cfg.inNote(MuxMidiConfig::Reset);
+        const int freezeNote = cfg.inNote(MuxMidiConfig::Freeze);
+        auto send = [&] (const MidiMessage &m) { h.simulator->sendMidi(0, m); };
+
+        Random rng(1234);
+        auto chance = [&] (int perMillion) { return int(rng.nextRange(1000000)) < perMillion; };
+        const int values[] = { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96 };
+
+        // master model (times in ms)
+        float masterBpm = 120.f;
+        auto tickMs = [&] { return 60000.0 / (double(masterBpm) * 192.0); };
+        int clockValue = 6;
+        double nextPulse = 50, clockOffAt = -1, nextRealTime = 0;
+        bool frozen = false;
+        double gapUntil = -1;
+
+        send(MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(10);
+        mux.clearStats();
+        send(MidiMessage(MidiMessage::Start));
+        h.simulator->wait(10);
+
+        uint32_t sentOns = 0;
+        uint32_t lastSteps = h.trackEngine(0).muxSteps();
+        uint32_t onsSinceStep = 0;
+        double lastStepMs = 0;
+        uint32_t stuckEvents = 0, gaps = 0, rateChanges = 0, resets = 0, freezes = 0, lostOffs = 0;
+        uint32_t trackStepsAtStart[CONFIG_TRACK_COUNT];
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) trackStepsAtStart[t] = h.trackEngine(t).muxSteps();
+
+        for (uint64_t ms = 0; ms < totalMs; ++ms) {
+            double now = double(ms);
+            bool inGap = now < gapUntil;
+
+            // occasional long silence: no clock, no notes (timeout must fire and recover)
+            if (!inGap && chance(20)) {             // about every 50 s
+                gapUntil = now + 2100 + rng.nextRange(6000);
+                ++gaps;
+                inGap = true;
+            }
+            // rate changes at any moment (mid-pulse), tempo changes now and then
+            if (chance(400)) { clockValue = values[rng.nextRange(13)]; ++rateChanges; }
+            if (chance(30)) masterBpm = 40.f + rng.nextRange(160);
+
+            if (!inGap) {
+                // clock note-off half a pulse after the note-on, sometimes lost
+                if (clockOffAt >= 0 && now >= clockOffAt) {
+                    if (chance(10000)) ++lostOffs; else send(MidiMessage::makeNoteOff(channel, clockNote));
+                    clockOffAt = -1;
+                }
+                if (now >= nextPulse) {
+                    // reset on the same tick as the clock note, before it
+                    if (chance(30000)) {
+                        send(MidiMessage::makeNoteOn(channel, resetNote, 127));
+                        send(MidiMessage::makeNoteOff(channel, resetNote));
+                        ++resets;
+                    }
+                    // the previous clock note is released first (as the master does)
+                    if (clockOffAt >= 0) send(MidiMessage::makeNoteOff(channel, clockNote));
+                    send(MidiMessage::makeNoteOn(channel, clockNote, 127));
+                    ++sentOns;
+                    ++onsSinceStep;
+                    double interval = clockValue * 8 * tickMs();
+                    clockOffAt = now + std::max(1.0, interval / 2);
+                    nextPulse = now + std::max(1.0, interval);
+                    // freeze edges on pulses
+                    if (chance(frozen ? 150000 : 30000)) {
+                        frozen = !frozen;
+                        send(frozen ? MidiMessage::makeNoteOn(channel, freezeNote, 127) : MidiMessage::makeNoteOff(channel, freezeNote));
+                        ++freezes;
+                    }
+                }
+                // MIDI clock bytes (24 ppqn) and active sensing between the notes
+                if (now >= nextRealTime) {
+                    send(MidiMessage(MidiMessage::Tick));
+                    if (chance(50000)) send(MidiMessage(MidiMessage::ActiveSensing));
+                    nextRealTime = now + 8 * tickMs();
+                }
+            } else {
+                // the master's own pulses keep going during the silence (only the cable is quiet)
+                if (now >= nextPulse) nextPulse = now + std::max(1.0, clockValue * 8 * tickMs());
+                clockOffAt = -1;
+                onsSinceStep = 0;
+            }
+
+            h.simulator->wait(1);
+
+            uint32_t steps = h.trackEngine(0).muxSteps();
+            if (steps != lastSteps) {
+                lastSteps = steps;
+                onsSinceStep = 0;
+                lastStepMs = now;
+            }
+            // stuck: several clock notes over more than a second and track 1 (mux div 1) did not step
+            if (onsSinceStep >= 8 && now - lastStepMs > 1000) {
+                ++stuckEvents;
+                const auto &st = mux.stats();
+                const auto &cs = h.engine().clock().muxSlaveStats();
+                printf("STUCK at %.1f s: running %d timedOut %d frozen %d pending %d silence %.2f period %u | "
+                       "sent %u ons %u offs %u stopped %u dropped %u pulses %u resets %u timeouts %u | "
+                       "start %u stop %u cont %u | trk1 cnt %d steps %u\n",
+                       now / 1000, int(h.engine().state().running()), int(mux.remoteTimedOut()), int(mux.frozen()),
+                       mux.remotePendingPulses(), mux.remoteSilence(), unsigned(mux.remotePeriod()),
+                       sentOns, st.clockOns, st.clockOffs, st.clockOnsStopped, st.clockOnsDropped, st.pulses, st.resets,
+                       st.timeouts, cs.starts, cs.stops, cs.continues, h.trackEngine(0).muxPulseCount(), steps);
+                onsSinceStep = 0;
+                lastStepMs = now;
+                if (stuckEvents > 5) break;
+            }
+        }
+
+        const auto &st = mux.stats();
+        printf("stress %d min: sent %u clock ons, received %u, pulses %u, timeouts %u, gaps %u, rate changes %u, "
+               "resets %u, freeze edges %u, lost offs %u, dropped %u, stuck %u\n",
+               minutes, sentOns, st.clockOns, st.pulses, st.timeouts, gaps, rateChanges, resets, freezes, lostOffs,
+               st.clockOnsDropped, stuckEvents);
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
+            printf("  track %d div %d: %u steps\n", t + 1, divs[t], h.trackEngine(t).muxSteps() - trackStepsAtStart[t]);
+        }
+
+        expectEqual(stuckEvents, 0u);
+        expectEqual(st.clockOns, sentOns);
+        expectTrue(st.pulses + st.clockOnsDropped >= sentOns - 2);
+
+        send(MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(10);
+        project.clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("MuxSlave stress with the real master: master edits for minutes, its MIDI feeds the slave, nothing stays stuck") {
+        Harness &h = midiHarness();
+        auto &project = h.project();
+        auto &mux = h.engine().muxEngine();
+        int minutes = 3;
+        if (const char *env = getenv("MUX_STRESS_MINUTES")) minutes = std::max(1, atoi(env));
+        const uint32_t totalMs = uint32_t(minutes) * 60000;
+        Random rng(777);
+        auto chance = [&] (int perMillion) { return int(rng.nextRange(1000000)) < perMillion; };
+        const int values[] = { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96 };
+
+        // master: varied clock speed / freeze sequences in every pattern, mux reset measure
+        for (int p = 0; p < CONFIG_PATTERN_COUNT; ++p) {
+            auto &clock = project.muxSection().clockSequence(p);
+            auto &freeze = project.muxSection().freezeSequence(p);
+            for (int st = 0; st < CONFIG_STEP_COUNT; ++st) {
+                clock.setStep(st, values[rng.nextRange(13)]);
+                freeze.setStep(st, rng.nextRange(5) == 0);
+            }
+            clock.setLastStep(rng.nextRange(16));
+            freeze.setLastStep(rng.nextRange(16));
+            clock.setFreezeMuxClk(rng.nextRange(2));
+        }
+        project.muxSection().setResetMeasure(2);
+        h.simulator->wait(10);
+
+        // record the master's notes with the time in ms
+        uint32_t msNow = 0;
+        h.midi.currentTick = [&] () { return msNow; };
+        h.midi.events.clear();
+        mux.clearStats();
+        h.engine().clockStart();
+        for (msNow = 0; msNow < totalMs; ++msNow) {
+            if (chance(500)) {
+                auto &clock = project.muxSection().clockSequence(project.muxPatternIndex());
+                clock.setStep(rng.nextRange(16), values[rng.nextRange(13)]);
+            }
+            if (chance(300)) {
+                auto &freeze = project.muxSection().freezeSequence(project.muxPatternIndex());
+                int st = rng.nextRange(16);
+                freeze.setStep(st, !freeze.step(st));
+            }
+            if (chance(50)) project.muxSection().clockSequence(project.muxPatternIndex()).setFreezeMuxClk(rng.nextRange(2));
+            if (chance(30)) project.setTempo(40 + rng.nextRange(160));
+            if (chance(60)) project.playState().selectPattern(rng.nextRange(CONFIG_PATTERN_COUNT));
+            h.simulator->wait(1);
+        }
+        h.engine().clockStop();
+        h.simulator->wait(10);
+        const auto master = mux.stats();
+        printf("master %d min: clock ons %u offs %u on-while-on %u\n", minutes, master.sentClockOns, master.sentClockOffs, master.sentOnWhileOn);
+        expectTrue(master.sentClockOns - master.sentClockOffs <= 1);
+
+        std::vector<MidiRecorder::Event> feed;
+        for (const auto &e : h.midi.events) {
+            if (e.port == 0 && !e.message.isRealTimeMessage()) feed.push_back(e);
+        }
+        // on the cable every clock note-on follows a note-off (a note still on is released first)
+        {
+            int clockOut = project.muxSection().midi().outNote(MuxMidiConfig::Clock);
+            bool on = false;
+            uint32_t doubleOns = 0;
+            for (const auto &e : feed) {
+                if (e.message.note() != clockOut || !(e.message.isNoteOn() || e.message.isNoteOff())) continue;
+                bool isOn = e.message.isNoteOn() && e.message.velocity() > 0;
+                if (isOn && on) ++doubleOns;
+                on = isOn;
+            }
+            expectEqual(doubleOns, 0u);
+        }
+        h.midi.currentTick = [&h] () { return h.engine().tick(); };
+
+        // slave: same project, MuxSlave, tempo 120; the feed is replayed in real time with MIDI clock bytes in between
+        project.setTempo(120);
+        project.clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+        h.simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(10);
+        mux.clearStats();
+        h.simulator->sendMidi(0, MidiMessage(MidiMessage::Start));
+        h.simulator->wait(10);
+
+        size_t next = 0;
+        uint32_t sentOns = 0, onsSinceStep = 0, stuck = 0, lastSteps = h.trackEngine(0).muxSteps(), lastStepMs = 0;
+        int clockNote = project.muxSection().midi().inNote(MuxMidiConfig::Clock);
+        for (uint32_t ms = 0; ms < totalMs + 100; ++ms) {
+            while (next < feed.size() && feed[next].tick <= ms) {
+                const auto &m = feed[next++].message;
+                h.simulator->sendMidi(0, m);
+                if (m.isNoteOn() && m.velocity() > 0 && m.note() == clockNote) { ++sentOns; ++onsSinceStep; }
+            }
+            if (ms % 5 == 0) h.simulator->sendMidi(0, MidiMessage(MidiMessage::Tick));
+            h.simulator->wait(1);
+            uint32_t steps = h.trackEngine(0).muxSteps();
+            if (steps != lastSteps) { lastSteps = steps; onsSinceStep = 0; lastStepMs = ms; }
+            if (onsSinceStep >= 8 && ms - lastStepMs > 1000) {
+                ++stuck;
+                printf("STUCK at %.1f s: running %d timedOut %d pending %d\n", ms / 1000.f, int(h.engine().state().running()),
+                       int(mux.remoteTimedOut()), mux.remotePendingPulses());
+                onsSinceStep = 0;
+                lastStepMs = ms;
+                if (stuck > 5) break;
+            }
+        }
+        const auto &st = mux.stats();
+        printf("slave: fed %u clock ons, received %u, pulses %u, resets %u, timeouts %u, dropped %u, stuck %u\n",
+               sentOns, st.clockOns, st.pulses, st.resets, st.timeouts, st.clockOnsDropped, stuck);
+        expectEqual(stuck, 0u);
+        expectEqual(st.clockOns, sentOns);
+
+        h.simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(10);
+        project.clockSetup().setMode(ClockSetup::Mode::Auto);
+        project.setTempo(120);
+        h.simulator->wait(10);
+    }
 }

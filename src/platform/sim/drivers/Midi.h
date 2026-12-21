@@ -40,6 +40,7 @@ public:
     }
 
     uint32_t rxOverflow() const { return 0; }
+    uint32_t parserErrors() const { return 0; }
 
 private:
     void writeMidiInput(sim::MidiEvent event) {

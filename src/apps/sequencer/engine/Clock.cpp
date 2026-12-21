@@ -277,12 +277,15 @@ void Clock::slaveHandleMidi(int slave, uint8_t msg) {
         }
         switch (MidiMessage::realTimeMessage(msg)) {
         case MidiMessage::Start:
+            ++_muxSlaveStats.starts;
             doMasterStart();
             break;
         case MidiMessage::Stop:
+            ++_muxSlaveStats.stops;
             doMasterStop();
             break;
         case MidiMessage::Continue:
+            ++_muxSlaveStats.continues;
             doMasterContinue();
             break;
         default:
