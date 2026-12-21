@@ -208,6 +208,36 @@ public:
         str("%.1f%%", 100.f * probability / Probability::Max);
     }
 
+    // loop (doc/STUTTER_LOOP_SPEC.md, 4): while a freeze step is on, the tracks loop their last 1-8 steps
+    static constexpr int LoopMin = 1;
+    static constexpr int LoopMax = 8;
+    int loop(int index) const { return (_loopRepeats[index] & 0x7) + 1; }
+    void setLoop(int index, int loop) {
+        _loopRepeats[index] = (_loopRepeats[index] & ~0x7) | (clamp(loop, LoopMin, LoopMax) - 1);
+    }
+    void editLoop(int index, int value) { setLoop(index, loop(index) + value); }
+
+    // repeats: the loop ends after this many passes even if the freeze step is still on (0 = infinite)
+    static constexpr int RepeatsInfinite = 0;
+    static constexpr int RepeatsMax = 16;
+    int repeats(int index) const { return _loopRepeats[index] >> 3; }
+    void setRepeats(int index, int repeats) {
+        _loopRepeats[index] = (_loopRepeats[index] & 0x7) | (clamp(repeats, 0, RepeatsMax) << 3);
+    }
+    // edit order: 1, 2, ... 16, infinite
+    void editRepeats(int index, int value) {
+        int order = repeats(index) == RepeatsInfinite ? RepeatsMax + 1 : repeats(index);
+        order = clamp(order + value, 1, RepeatsMax + 1);
+        setRepeats(index, order > RepeatsMax ? RepeatsInfinite : order);
+    }
+    static void printRepeats(StringBuilder &str, int repeats) {
+        if (repeats == RepeatsInfinite) {
+            str("INF");
+        } else {
+            str("%d", repeats);
+        }
+    }
+
     void clear();
     void clearSteps();
 
@@ -217,6 +247,8 @@ public:
 private:
     uint64_t _steps;
     std::array<uint8_t, CONFIG_STEP_COUNT / 2> _probabilities;
+    // bits 0-2: loop - 1, bits 3-7: repeats (0 = infinite). 0 = loop 1, infinite (the classic freeze)
+    std::array<uint8_t, CONFIG_STEP_COUNT> _loopRepeats;
 };
 
 // MIDI sync of the mux section (doc/MUX_MIDI_SYNC_SPEC.md): a master broadcasts clock pulse, reset and freeze

@@ -85,11 +85,17 @@ public:
     bool stutterActive() const { return _stutter > 0 && !remote(); }
 
     // loops (doc/STUTTER_LOOP_SPEC.md, 2.6): length of the loop played while frozen, from the highest priority active
-    // source: live stutter, else 1 (classic freeze). Only meaningful while frozen().
+    // source: live stutter, then the lit freeze step's Loop value, else 1 (classic freeze). Only meaningful while
+    // frozen().
     int loopLength() const;
     // changes whenever a new loop has to start while frozen (freeze start, length change): tracks restart their loop
     // (updated on every call, so it never lags the freeze state, whichever engine ticks first)
     uint32_t loopGeneration() const { updateLoopGeneration(); return _loopGeneration; }
+
+    // freeze sequence loop run (doc/STUTTER_LOOP_SPEC.md, 4): consecutive lit freeze steps with the same loop / repeats
+    // are one loop; with repeats N it ends after loop x N mux pulses and that freeze is spent until the run ends
+    bool sequenceFrozen() const;
+    bool sequenceRunSpent() const { return _seqRun.active && _seqRun.spent; }
 
     // octa freeze in (doc/OCTA_FREEZE_SPEC.md): last CC 48 >= threshold, while Octa In is on.
     // Forces freeze on top of every other source, also in MuxSlave. CC 48 received while stopped is ignored,
@@ -188,7 +194,22 @@ private:
 
     // loop generation: bumped when freeze starts or the loop length changes while frozen
     void updateLoopGeneration() const;
+    void updateSequenceRun();
+    void countSequenceRunPulse();
+    bool sequenceStepLit() const;
+
+    struct SequenceRun {
+        bool active = false;
+        bool spent = false;
+        uint8_t loop = 1;
+        uint8_t repeats = 0;
+        uint32_t pulses = 0;
+        uint32_t id = 0;
+    };
+    SequenceRun _seqRun;
+
     mutable uint32_t _loopGeneration = 0;
+    mutable uint32_t _loopLastRunId = 0;
     mutable bool _loopLastFrozen = false;
     mutable uint8_t _loopLastLength = 1;
 

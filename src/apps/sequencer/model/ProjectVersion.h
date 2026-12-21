@@ -143,6 +143,9 @@ enum ProjectVersion {
     // added VelModSection (VEL / MOD curves of note tracks 1-4, Midi CC)
     Version48 = 48,
 
+    // added MuxFreezeSequence loop / repeats per step
+    Version49 = 49,
+
 
     // automatically derive latest version
     Last,

@@ -1121,4 +1121,69 @@ UNIT_TEST("MuxSection") {
         reader.read(readSentinel);
         expectEqual(readSentinel, sentinel);
     }
+
+    CASE("freeze loop / repeats: defaults, edit order, round trip, version 48 loads loop 1 / inf") {
+        MuxFreezeSequence freeze;
+        freeze.clear();
+        for (int s = 0; s < CONFIG_STEP_COUNT; ++s) {
+            expectEqual(freeze.loop(s), 1);
+            expectEqual(freeze.repeats(s), int(MuxFreezeSequence::RepeatsInfinite));
+        }
+        freeze.editLoop(3, 10);
+        expectEqual(freeze.loop(3), 8);
+        freeze.editLoop(3, -20);
+        expectEqual(freeze.loop(3), 1);
+        freeze.setLoop(3, 5);
+        // repeats: inf is after 16; turning down from inf gives 16, turning up stops at inf
+        freeze.editRepeats(3, -1);
+        expectEqual(freeze.repeats(3), 16);
+        freeze.editRepeats(3, -20);
+        expectEqual(freeze.repeats(3), 1);
+        freeze.editRepeats(3, 2);
+        expectEqual(freeze.repeats(3), 3);
+        freeze.editRepeats(3, 30);
+        expectEqual(freeze.repeats(3), int(MuxFreezeSequence::RepeatsInfinite));
+        freeze.setRepeats(3, 7);
+        expectEqual(freeze.loop(3), 5);
+        expectEqual(freeze.repeats(3), 7);
+        freeze.setProbability(3, 4);
+        FixedStringBuilder<8> str;
+        MuxFreezeSequence::printRepeats(str, 0);
+        expectEqual((const char *)str, "INF");
+
+        {
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+            freeze.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+            MuxFreezeSequence b;
+            b.clear();
+            b.read(reader);
+            expectEqual(b.loop(3), 5);
+            expectEqual(b.repeats(3), 7);
+            expectEqual(b.probability(3), 4);
+            expectEqual(b.loop(4), 1);
+        }
+        {
+            // Version48: no loop / repeats bytes
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Version48);
+            freeze.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Version48);
+            MuxFreezeSequence b;
+            b.clear();
+            b.setLoop(3, 4);
+            b.read(reader);
+            expectEqual(b.loop(3), 1);
+            expectEqual(b.repeats(3), int(MuxFreezeSequence::RepeatsInfinite));
+            expectEqual(b.probability(3), 4);
+        }
+        freeze.clearSteps();
+        expectEqual(freeze.loop(3), 1);
+        expectEqual(freeze.repeats(3), int(MuxFreezeSequence::RepeatsInfinite));
+    }
 }

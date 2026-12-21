@@ -124,8 +124,7 @@ void MuxSequenceEditPage::draw(Canvas &canvas) {
             str("*");
         }
     } else if (_kind == Kind::Freeze && _stepSelection.any()) {
-        str("PROB ");
-        MuxFreezeSequence::printProbability(str, freezeSequence().probability(_stepSelection.first()));
+        printFreezeLayer(str, _stepSelection.first());
         if (_stepSelection.count() > 1) {
             str("*");
         }
@@ -150,7 +149,12 @@ void MuxSequenceEditPage::draw(Canvas &canvas) {
     } else {
         WindowPainter::drawActiveFunction(canvas, str);
     }
-    WindowPainter::drawFooter(canvas);
+    if (_kind == Kind::Freeze) {
+        static const char *functionNames[] = { "FREEZE", "LOOP", "REPEATS", "PROB", nullptr };
+        WindowPainter::drawFooter(canvas, functionNames, pageKeyState(), int(_layer));
+    } else {
+        WindowPainter::drawFooter(canvas);
+    }
 
     const auto &seq = sequence();
     const int stepWidth = Width / StepCount;
@@ -228,6 +232,36 @@ void MuxSequenceEditPage::drawClockSteps(Canvas &canvas, int playing) {
 void MuxSequenceEditPage::drawFreezeSteps(Canvas &canvas, int playing) {
     const auto &seq = freezeSequence();
     const int stepWidth = Width / StepCount;
+
+    if (_layer != Layer::Freeze) {
+        // value layers: a box per step (on steps bright); loop / repeats: the value inside (repeats infinite: -),
+        // prob: filled up to the probability on every step
+        const int h = BarHeight + 6;
+        canvas.setFont(Font::Tiny);
+        for (int i = 0; i < StepCount; ++i) {
+            int stepIndex = stepOffset() + i;
+            int x = i * stepWidth;
+            bool inLoop = stepIndex >= seq.firstStep() && stepIndex <= seq.lastStep();
+            bool on = seq.step(stepIndex);
+            canvas.setColor(on ? Color::Bright : (inLoop ? Color::Medium : Color::Low));
+            canvas.drawRect(x + 2, BarY - 6, stepWidth - 4, h);
+            if (_layer == Layer::Probability) {
+                int level = std::max(1, (h * (seq.probability(stepIndex) + 1)) / MuxFreezeSequence::Probability::Range);
+                canvas.fillRect(x + 2, BarY - 6 + h - level, stepWidth - 4, level);
+                continue;
+            }
+            FixedStringBuilder<8> str;
+            if (_layer == Layer::Loop) {
+                str("%d", seq.loop(stepIndex));
+            } else if (seq.repeats(stepIndex) == MuxFreezeSequence::RepeatsInfinite) {
+                str("-");
+            } else {
+                str("%d", seq.repeats(stepIndex));
+            }
+            canvas.drawText(x + (stepWidth - canvas.textWidth(str) + 1) / 2, BarY + 6, str);
+        }
+        return;
+    }
 
     for (int i = 0; i < StepCount; ++i) {
         int stepIndex = stepOffset() + i;
@@ -359,6 +393,12 @@ void MuxSequenceEditPage::keyPress(KeyPressEvent &event) {
         event.consume();
     }
 
+    if (_kind == Kind::Freeze && key.isFunction() && key.function() < int(Layer::Last)) {
+        _layer = Layer(key.function());
+        event.consume();
+        return;
+    }
+
     if (key.isLeft()) {
         _section = std::max(0, _section - 1);
         event.consume();
@@ -375,11 +415,10 @@ void MuxSequenceEditPage::encoder(EncoderEvent &event) {
     }
 
     if (_kind == Kind::Freeze) {
-        // held / selected steps: edit probability, the held steps no longer toggle on release
-        auto &seq = freezeSequence();
+        // held / selected steps: edit the shown layer, the held steps no longer toggle on release
         for (size_t stepIndex = 0; stepIndex < CONFIG_STEP_COUNT; ++stepIndex) {
             if (_stepSelection[stepIndex]) {
-                seq.editProbability(stepIndex, event.value());
+                editFreezeLayer(stepIndex, event.value());
             }
         }
         _pendingToggle.reset();
@@ -429,5 +468,43 @@ void MuxSequenceEditPage::quickEdit(int index) {
     auto item = quickEditItem(_kind, index);
     if (item != MuxSequenceListModel::Item::Last) {
         _manager.pages().quickEdit.show(_listModel, int(item));
+    }
+}
+
+void MuxSequenceEditPage::editFreezeLayer(int stepIndex, int value) {
+    auto &seq = freezeSequence();
+    switch (_layer) {
+    case Layer::Freeze:
+    case Layer::Probability:
+        seq.editProbability(stepIndex, value);
+        break;
+    case Layer::Loop:
+        seq.editLoop(stepIndex, value);
+        break;
+    case Layer::Repeats:
+        seq.editRepeats(stepIndex, value);
+        break;
+    case Layer::Last:
+        break;
+    }
+}
+
+void MuxSequenceEditPage::printFreezeLayer(StringBuilder &str, int stepIndex) const {
+    const auto &seq = freezeSequence();
+    switch (_layer) {
+    case Layer::Freeze:
+    case Layer::Probability:
+        str("PROB ");
+        MuxFreezeSequence::printProbability(str, seq.probability(stepIndex));
+        break;
+    case Layer::Loop:
+        str("LOOP %d", seq.loop(stepIndex));
+        break;
+    case Layer::Repeats:
+        str("REPEATS ");
+        MuxFreezeSequence::printRepeats(str, seq.repeats(stepIndex));
+        break;
+    case Layer::Last:
+        break;
     }
 }

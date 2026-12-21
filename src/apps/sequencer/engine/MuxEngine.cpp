@@ -15,6 +15,8 @@ void MuxEngine::reset() {
     _clockState.reset();
     _freezeState.reset();
     _freezeRollPassed = false;
+    _seqRun.active = false;
+    _seqRun.spent = false;
     _pulseCounter = 0;
     _pulseStarted = false;
     _lastFrozen = false;
@@ -71,6 +73,7 @@ bool MuxEngine::tick(uint32_t tick) {
         int step = _freezeState.step();
         int probability = (step >= 0 && step < CONFIG_STEP_COUNT) ? sequence.probability(step) : MuxFreezeSequence::Probability::Max;
         _freezeRollPassed = int(_rng.nextRange(MuxFreezeSequence::Probability::Range)) <= probability;
+        updateSequenceRun();
     }
     if (clockSequence().freezeMuxClk()) {
         tickClockSequenceHeld(sequenceTick);
@@ -133,17 +136,66 @@ int MuxEngine::loopLength() const {
     if (stutterActive()) {
         return _stutter;
     }
+    if (sequenceFrozen()) {
+        return _seqRun.loop;
+    }
     return 1;
 }
 
 void MuxEngine::updateLoopGeneration() const {
     bool frozen = this->frozen();
     int length = loopLength();
-    if (frozen && (!_loopLastFrozen || length != _loopLastLength)) {
+    if (frozen && (!_loopLastFrozen || length != _loopLastLength || _seqRun.id != _loopLastRunId)) {
         ++_loopGeneration;
     }
     _loopLastFrozen = frozen;
     _loopLastLength = length;
+    _loopLastRunId = _seqRun.id;
+}
+
+bool MuxEngine::sequenceStepLit() const {
+    int step = _freezeState.step();
+    if (step < 0 || step >= CONFIG_STEP_COUNT) {
+        return false;
+    }
+    return freezeSequence().step(step) && _freezeRollPassed;
+}
+
+bool MuxEngine::sequenceFrozen() const {
+    return !remote() && sequenceStepLit() && !_seqRun.spent;
+}
+
+// on every freeze step arrival
+void MuxEngine::updateSequenceRun() {
+    if (!sequenceStepLit()) {
+        _seqRun.active = false;
+        _seqRun.spent = false;
+        return;
+    }
+    const auto &sequence = freezeSequence();
+    int step = _freezeState.step();
+    int loop = sequence.loop(step);
+    int repeats = sequence.repeats(step);
+    if (_seqRun.active && _seqRun.loop == loop && _seqRun.repeats == repeats) {
+        // same values as the lit step before: the same loop continues (spent stays spent)
+        return;
+    }
+    _seqRun.active = true;
+    _seqRun.spent = false;
+    _seqRun.loop = loop;
+    _seqRun.repeats = repeats;
+    _seqRun.pulses = 0;
+    ++_seqRun.id;
+}
+
+// on every mux pulse (mux div 1), before the tracks see it: the pulse after loop x repeats pulses advances
+void MuxEngine::countSequenceRunPulse() {
+    if (!_seqRun.active || _seqRun.spent || _seqRun.repeats == MuxFreezeSequence::RepeatsInfinite) {
+        return;
+    }
+    if (++_seqRun.pulses > uint32_t(_seqRun.loop) * _seqRun.repeats) {
+        _seqRun.spent = true;
+    }
 }
 
 int MuxEngine::clockValue() const {
@@ -175,11 +227,7 @@ bool MuxEngine::frozen(bool includeOcta) const {
     if (_routeFreeze || _manualFreeze || _stutter > 0 || octa) {
         return true;
     }
-    int step = _freezeState.step();
-    if (step < 0 || step >= CONFIG_STEP_COUNT) {
-        return false;
-    }
-    return freezeSequence().step(step) && _freezeRollPassed;
+    return sequenceFrozen();
 }
 
 //----------------------------------------
@@ -207,6 +255,7 @@ void MuxEngine::tickMidi(bool muxReset) {
     if (pulse) {
         _pulseCounter = 0;
         _pulseStarted = true;
+        countSequenceRunPulse();
     }
     _pulse = pulse;
 

@@ -3514,4 +3514,64 @@ UNIT_TEST("MuxEngine") {
         h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
         h.simulator->wait(10);
     }
+
+    // doc/STUTTER_LOOP_SPEC.md, 4: loop / repeats of the freeze sequence steps
+    struct FreezeStep { int step; int loop; int repeats; };
+    auto freezeLoopRun = [] (Harness &h, std::vector<FreezeStep> freezeSteps, uint32_t until) {
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setLastStep(63);
+        for (auto &f : freezeSteps) {
+            freeze.setStep(f.step, true);
+            freeze.setLoop(f.step, f.loop);
+            freeze.setRepeats(f.step, f.repeats);
+        }
+        h.simulator->wait(10);
+        std::vector<int> steps;
+        GateRecorder r { 0 };
+        h.run(until, [&] (uint32_t tick) {
+            size_t before = r.rises.size();
+            r.observe(h, tick);
+            if (r.rises.size() != before) steps.push_back(h.trackEngine(0).as<NoteTrackEngine>().currentStep());
+        });
+        return steps;
+    };
+    auto expectSteps = [] (const char *name, const std::vector<int> &steps, const std::vector<int> &expected) {
+        printf("%s:", name);
+        for (int s : steps) printf(" %d", s);
+        printf("\n");
+        expectEqual(steps.size(), expected.size());
+        for (size_t i = 0; i < steps.size() && i < expected.size(); ++i) expectEqual(steps[i], expected[i]);
+    };
+
+    CASE("freeze loop: lit steps with loop 3 loop the last 3 steps, then continue") {
+        Harness &h = harness();
+        // freeze steps 6 - 9 (288 - 479)
+        auto steps = freezeLoopRun(h, { { 6, 3, 0 }, { 7, 3, 0 }, { 8, 3, 0 }, { 9, 3, 0 } }, 48 * 12 - 1);
+        expectSteps("freeze loop 3", steps, { 0, 1, 2, 3, 4, 5, 3, 4, 5, 3, 6, 7 });
+    }
+
+    CASE("freeze loop: repeats 2 ends the loop after 2 passes although the steps are still lit (spent)") {
+        Harness &h = harness();
+        std::vector<FreezeStep> f;
+        for (int s = 6; s <= 13; ++s) f.push_back({ s, 2, 2 });
+        auto steps = freezeLoopRun(h, f, 48 * 16 - 1);
+        expectSteps("freeze loop 2 x 2", steps, { 0, 1, 2, 3, 4, 5, 4, 5, 4, 5, 6, 7, 8, 9, 10, 11 });
+    }
+
+    CASE("freeze loop: consecutive steps with other values start a new loop at the step playing") {
+        Harness &h = harness();
+        // 6, 7: loop 2 (4 5 4 5 ...); 8, 9: loop 3, starts at 384 on the step playing (5): 3 4 then released at 480
+        auto steps = freezeLoopRun(h, { { 6, 2, 0 }, { 7, 2, 0 }, { 8, 3, 0 }, { 9, 3, 0 } }, 48 * 12 - 1);
+        expectSteps("freeze loop 2 -> 3", steps, { 0, 1, 2, 3, 4, 5, 4, 5, 3, 4, 6, 7 });
+    }
+
+    CASE("freeze loop: a spent run stays spent on a step with the same values; an unlit step ends it") {
+        Harness &h = harness();
+        // 6: loop 2 x 1 (4 5), 7: same values = same run, spent: 6; 8 unlit ends the run; 9: loop 2 inf, a new run
+        // on the step playing (6): 5 6 until released at 528
+        auto steps = freezeLoopRun(h, { { 6, 2, 1 }, { 7, 2, 1 }, { 9, 2, 0 }, { 10, 2, 0 } }, 48 * 13 - 1);
+        expectSteps("freeze loop 2x1, 2", steps, { 0, 1, 2, 3, 4, 5, 4, 5, 6, 5, 6, 7, 8 });
+    }
 }

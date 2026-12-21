@@ -10,7 +10,8 @@
 // Edit page for one of the mux section's sequences (see doc/mux section spec.md, section 7).
 // - Clock: step buttons select steps, the encoder edits the clock value (1-96, shift jumps between musical values)
 // - Freeze: tapping a step button toggles it on/off (on release); holding steps and turning the encoder
-//   sets their probability instead (doc/GATE_FREEZE_SPEC.md, 2), shift + steps selects steps to edit together
+//   edits the shown layer instead, shift + steps selects steps to edit together. Layers (F1-F4,
+//   doc/STUTTER_LOOP_SPEC.md, 4): FREEZE (encoder: probability), LOOP 1-8, REPEATS 1-16 / inf, PROB
 // Both: 64 steps in sections of 16 (left/right), playing step shown, settings via quick edit (page + steps 9-13);
 // clock speed page: page + step 14 edits the mux section's reset measure (per project), page + step 15 freeze mux clk.
 // Both: holding the encoder (no step button held, transport running) forces freeze while held (manual freeze).
@@ -61,7 +62,19 @@ private:
 
     void quickEdit(int index);
 
+    // freeze page layers
+    enum class Layer : uint8_t {
+        Freeze,
+        Loop,
+        Repeats,
+        Probability,
+        Last
+    };
+    void editFreezeLayer(int stepIndex, int value);
+    void printFreezeLayer(StringBuilder &str, int stepIndex) const;
+
     Kind _kind;
+    Layer _layer = Layer::Freeze;
     int _section = 0;
 
     MuxSequenceListModel _listModel;

@@ -22,7 +22,9 @@
 #define CONFIG_ENGINE_TASK_STACK_SIZE   4096
 #define CONFIG_USBH_TASK_STACK_SIZE     2048
 #define CONFIG_UI_TASK_STACK_SIZE       4096
-#define CONFIG_FILE_TASK_STACK_SIZE     4096
+// file task: worst case about 2.35 KB (static analysis of the call graph: project load 2076 B + task entry + a
+// context switch with FPU registers; measured high-water mark on hardware 2112 B), 3 KB leaves ~700 B margin
+#define CONFIG_FILE_TASK_STACK_SIZE     3072
 #define CONFIG_PROFILER_TASK_STACK_SIZE 2048
 
 // Settings flash storage

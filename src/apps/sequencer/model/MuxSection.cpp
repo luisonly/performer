@@ -127,12 +127,14 @@ void MuxFreezeSequence::clearSteps() {
     for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
         setProbability(i, Probability::Max);
     }
+    _loopRepeats.fill(0);
 }
 
 void MuxFreezeSequence::write(VersionedSerializedWriter &writer) const {
     writeSettings(writer);
     writer.write(_steps);
     writeArray(writer, _probabilities);
+    writeArray(writer, _loopRepeats);
 }
 
 void MuxFreezeSequence::read(VersionedSerializedReader &reader) {
@@ -145,6 +147,12 @@ void MuxFreezeSequence::read(VersionedSerializedReader &reader) {
         for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
             setProbability(i, Probability::Max);
         }
+    }
+    // added in Version49, older projects load as loop 1, repeats infinite (the classic freeze)
+    if (reader.dataVersion() >= ProjectVersion::Version49) {
+        readArray(reader, _loopRepeats);
+    } else {
+        _loopRepeats.fill(0);
     }
 }
 
