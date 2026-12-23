@@ -200,14 +200,27 @@ void MuxMidiConfig::clearOcta() {
     _octaOutRelease = DefaultOctaOutRelease;
 }
 
+// clock, reset and freeze note (the repeat note came later and is stored at the end)
+static void writeNotes(VersionedSerializedWriter &writer, const uint8_t *notes) {
+    for (int i = 0; i < MuxMidiConfig::Repeat; ++i) {
+        writer.write(notes[i]);
+    }
+}
+
+static void readNotes(VersionedSerializedReader &reader, uint8_t *notes) {
+    for (int i = 0; i < MuxMidiConfig::Repeat; ++i) {
+        reader.read(notes[i]);
+    }
+}
+
 void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(_sendEnabled);
     writer.write(_outPort);
     writer.write(_outChannel);
-    writer.write(_outNotes);
+    writeNotes(writer, _outNotes);
     writer.write(_inPort);
     writer.write(_inChannel);
-    writer.write(_inNotes);
+    writeNotes(writer, _inNotes);
     writer.write(_octaInEnabled);
     writer.write(_octaInPort);
     writer.write(_octaInChannel);
@@ -222,16 +235,18 @@ void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(_extMuxIn);
     writer.write(_extFreezeToMux);
     writer.write(_outSource);
+    writer.write(_outNotes[Repeat]);
+    writer.write(_inNotes[Repeat]);
 }
 
 void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     reader.read(_sendEnabled);
     reader.read(_outPort);
     reader.read(_outChannel);
-    reader.read(_outNotes);
+    readNotes(reader, _outNotes);
     reader.read(_inPort);
     reader.read(_inChannel);
-    reader.read(_inNotes);
+    readNotes(reader, _inNotes);
     // octa freeze added in Version47, older projects load the defaults (both off)
     if (reader.dataVersion() >= ProjectVersion::Version47) {
         reader.read(_octaInEnabled);
@@ -278,6 +293,14 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     } else {
         _outSource = OutSource::Internal;
     }
+    // repeat notes added in Version57, older projects get the default (E0)
+    if (reader.dataVersion() >= ProjectVersion::Version57) {
+        reader.read(_outNotes[Repeat]);
+        reader.read(_inNotes[Repeat]);
+    } else {
+        _outNotes[Repeat] = DefaultNotes[Repeat];
+        _inNotes[Repeat] = DefaultNotes[Repeat];
+    }
 
     // sanitize
     setOutPort(_outPort);
@@ -296,6 +319,7 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
 
 void MuxSection::clear() {
     _resetMeasure = 0;
+    _freezeClockRun = false;
     _midi.clear();
     for (int i = 0; i < SequenceCount; ++i) {
         clearPattern(i);
@@ -317,6 +341,7 @@ void MuxSection::write(VersionedSerializedWriter &writer) const {
     writeArray(writer, _freezeSequences);
     writer.write(_resetMeasure);
     _midi.write(writer);
+    writer.write(_freezeClockRun);
 }
 
 void MuxSection::read(VersionedSerializedReader &reader) {
@@ -328,4 +353,7 @@ void MuxSection::read(VersionedSerializedReader &reader) {
         setResetMeasure(_resetMeasure);
         _midi.read(reader);
     }
+    // added in Version57, older projects load with Stop
+    _freezeClockRun = false;
+    reader.read(_freezeClockRun, ProjectVersion::Version57);
 }

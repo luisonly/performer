@@ -19,6 +19,7 @@ public:
         OutClockNote,
         OutResetNote,
         OutFreezeNote,
+        OutRepeatNote,
         OutLoopNote,
         // receive
         InPort,
@@ -26,6 +27,7 @@ public:
         InClockNote,
         InResetNote,
         InFreezeNote,
+        InRepeatNote,
         InLoopNote,
         ExtMuxIn,
         ExtFreezeToMux,
@@ -55,7 +57,7 @@ public:
     // - octa in (when on): MIDI-sourced CC routes on CC 48, port and channel (octa freeze consumes those CCs)
     // - octa out (when on): MIDI outputs sending CC 48 on the octa out port and channel
     // - octa in and out on the same channel and port: a CC sent back could loop
-    // - a clock / reset / freeze note inside the loop note range (base .. base + 7)
+    // - a clock / reset / freeze / repeat note inside the loop note range (base .. base + 7), or two of them the same
     // - ext mux in and mux midi out on the same channel and port: the unit would hear its own notes
     // - received notes passed on to the USB port and channel they come from
     struct ConflictReport {
@@ -192,6 +194,10 @@ public:
             report.add("LoopNote", -1);
         }
 
+        if (midi.controlNoteOverlap()) {
+            report.add("SameNote", -1);
+        }
+
         if (midi.extEchoRisk()) {
             report.add("ExtEcho", -1);
         }
@@ -236,12 +242,14 @@ public:
         case OutClockNote:  midi.editOutNote(MuxMidiConfig::Clock, value, shift); break;
         case OutResetNote:  midi.editOutNote(MuxMidiConfig::Reset, value, shift); break;
         case OutFreezeNote: midi.editOutNote(MuxMidiConfig::Freeze, value, shift); break;
+        case OutRepeatNote: midi.editOutNote(MuxMidiConfig::Repeat, value, shift); break;
         case OutLoopNote:   midi.editOutLoopBaseNote(value, shift); break;
         case InPort:        midi.editInPort(value, shift); break;
         case InChannel:     midi.editInChannel(value, shift); break;
         case InClockNote:   midi.editInNote(MuxMidiConfig::Clock, value, shift); break;
         case InResetNote:   midi.editInNote(MuxMidiConfig::Reset, value, shift); break;
         case InFreezeNote:  midi.editInNote(MuxMidiConfig::Freeze, value, shift); break;
+        case InRepeatNote:  midi.editInNote(MuxMidiConfig::Repeat, value, shift); break;
         case InLoopNote:    midi.editInLoopBaseNote(value, shift); break;
         case ExtMuxIn:      midi.editExtMuxIn(value, shift); break;
         case ExtFreezeToMux:midi.editExtFreezeToMux(value, shift); break;
@@ -340,12 +348,14 @@ private:
         case OutClockNote:  return "Out Clock";
         case OutResetNote:  return "Out Reset";
         case OutFreezeNote: return "Out Freeze";
+        case OutRepeatNote: return "Out Repeat";
         case OutLoopNote:   return "Out Loop Base";
         case InPort:        return "In Port";
         case InChannel:     return "In Channel";
         case InClockNote:   return "In Clock";
         case InResetNote:   return "In Reset";
         case InFreezeNote:  return "In Freeze";
+        case InRepeatNote:  return "In Repeat";
         case InLoopNote:    return "In Loop Base";
         case ExtMuxIn:      return "Ext Mux In";
         case ExtFreezeToMux:return "Ext Frz to Mux";
@@ -374,12 +384,14 @@ private:
         case OutClockNote:  midi.printOutNote(MuxMidiConfig::Clock, str); break;
         case OutResetNote:  midi.printOutNote(MuxMidiConfig::Reset, str); break;
         case OutFreezeNote: midi.printOutNote(MuxMidiConfig::Freeze, str); break;
+        case OutRepeatNote: midi.printOutNote(MuxMidiConfig::Repeat, str); break;
         case OutLoopNote:   midi.printOutLoopBaseNote(str); break;
         case InPort:        midi.printInPort(str); break;
         case InChannel:     midi.printInChannel(str); break;
         case InClockNote:   midi.printInNote(MuxMidiConfig::Clock, str); break;
         case InResetNote:   midi.printInNote(MuxMidiConfig::Reset, str); break;
         case InFreezeNote:  midi.printInNote(MuxMidiConfig::Freeze, str); break;
+        case InRepeatNote:  midi.printInNote(MuxMidiConfig::Repeat, str); break;
         case InLoopNote:    midi.printInLoopBaseNote(str); break;
         case ExtMuxIn:      midi.printExtMuxIn(str); break;
         case ExtFreezeToMux:midi.printExtFreezeToMux(str); break;

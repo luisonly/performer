@@ -23,7 +23,7 @@ class Engine;
 //
 // Mux MIDI out (doc/MUX_MIDI_SYNC_SPEC.md, 3): when enabled, broadcasts the mux section as control notes:
 // clock pulse every clockValue * 8 ticks (mux div 1), reset before the clock pulse of a mux reset,
-// freeze held while frozen. Clock and reset notes are released after half a pulse interval.
+// freeze held while frozen, or repeat while CLK OUT keeps running. Clock and reset notes are released after half a pulse interval.
 //
 // Mux MIDI mirror (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 6): instead of the own mux section, the received control and loop
 // notes are passed on with the unit's own send settings, one message for one, in order and as soon as received (see
@@ -60,8 +60,8 @@ public:
     bool extIn() const { return !remote() && _model.project().muxSection().midi().extMuxIn(); }
     // the received notes are used (MuxSlave or ext mux in)
     bool receiving() const { return remote() || extIn(); }
-    // the received freeze note is held (and clock notes arrive)
-    bool extFrozen() const { return receiving() && _remoteFrozen && !_remoteTimedOut; }
+    // the received freeze or repeat note is held (and clock notes arrive)
+    bool extFrozen() const { return receiving() && remoteFrozen() && !_remoteTimedOut; }
     // a received reset note was applied on this tick (MuxSlave: same as tick()'s result)
     bool extReset() const { return _extReset; }
 
@@ -101,12 +101,30 @@ public:
 
     // live stutter (doc/STUTTER_LOOP_SPEC.md, 3): 0 = off, 1-8 = loop length, set by the UI while a track button is
     // held. A freeze source on top of every other one; does nothing in MuxSlave (slaves follow the master's notes).
-    void setStutter(int length) { _stutter = clamp(length, 0, 8); }
+    void setStutter(int length, bool pressed = true) {
+        _stutter = clamp(length, 0, 8);
+        if (pressed && length > 0) {
+            _repeatPressedLast = false;
+        }
+    }
     int stutter() const { return _stutter; }
-    bool stutterActive() const { return _stutter > 0 && !remote(); }
+
+    // beat repeat (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7.3): like live stutter, but always keeps CLK OUT running. With both
+    // held, the one pressed last sets the loop length (pressed = false: a button was released, another is still held)
+    void setBeatRepeat(int length, bool pressed = true) {
+        _beatRepeat = clamp(length, 0, 8);
+        if (pressed && length > 0) {
+            _repeatPressedLast = true;
+        }
+    }
+    int beatRepeat() const { return _beatRepeat; }
+    bool beatRepeatLeads() const { return _beatRepeat > 0 && (_stutter == 0 || _repeatPressedLast); }
+
+    // loop length of the live stutter or beat repeat, 0 = none
+    int liveLoopLength() const { return remote() ? 0 : (beatRepeatLeads() ? int(_beatRepeat) : int(_stutter)); }
 
     // loops (doc/STUTTER_LOOP_SPEC.md, 2.6): length of the loop played while frozen, from the highest priority active
-    // source: live stutter, then the lit freeze step's Loop value, else 1 (classic freeze). Only meaningful while
+    // source: live stutter or beat repeat, then the lit freeze step's Loop value, else 1 (classic freeze). Only meaningful while
     // frozen().
     int loopLength() const;
     // changes whenever a new loop has to start while frozen (freeze start, length change): tracks restart their loop
@@ -124,7 +142,8 @@ public:
     bool octaFreezeIn() const;
 
     // CLK OUT / RST OUT levels when Clock Out Source is Mux (doc/MUX_CLOCK_OUTPUT_SPEC.md), written to the jacks by
-    // the engine: CLK OUT pulses on every mux pulse except while frozen, RST OUT on mux resets and transport start
+    // the engine: CLK OUT pulses on every mux pulse except while stopped by a freeze
+    // (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7: any freeze source that is not a repeat), RST OUT on mux resets and transport start
     bool clockOutput() const { return _clockOutputTicks > 0; }
     bool resetOutput() const { return _resetOutputTicks > 0; }
     // true while the freeze sequence's current step is on and its probability roll succeeded, a Mux Freeze
@@ -166,7 +185,7 @@ public:
     // MuxSlave state for the debug page
     float remoteSilence() const { return _remoteSilence; }
     bool remoteTimedOut() const { return _remoteTimedOut; }
-    bool remoteFrozen() const { return _remoteFrozen; }
+    bool remoteFrozen() const { return _remoteFreezeNote || _remoteRepeatNote; }
     int remotePendingPulses() const { return _remotePendingPulses; }
     uint32_t remotePeriod() const { return _remotePeriod; }
 
@@ -219,6 +238,8 @@ private:
     bool _routeFreeze = false;
     volatile bool _manualFreeze = false;
     volatile uint8_t _stutter = 0;
+    volatile uint8_t _beatRepeat = 0;
+    volatile bool _repeatPressedLast = false;
 
     // loop generation: bumped when freeze starts or the loop length changes while frozen
     struct LoopGenerationState {
@@ -241,6 +262,11 @@ private:
     // internal freeze: includeOcta = octa freeze in counts, includeExt = the received freeze counts (ext freeze to mux)
     bool localFrozen(bool includeOcta, bool includeExt) const;
     bool extFreezeToMuxActive() const { return !remote() && _model.project().muxSection().midi().extFreezeToMux() && extFrozen(); }
+
+    // CLK OUT: the unit's own freeze sources stop it (freeze clk out: Stop), the received freeze note stops it
+    bool ownFreezeStopsClock() const;
+    bool clockStopped() const;
+    bool extClockStopped() const { return extFrozen() && _remoteFreezeNote; }
 
     void updateLoopGeneration() const;
     void updateSequenceRun();
@@ -277,7 +303,7 @@ private:
     uint8_t _octaOutSentChannel = 0;
 
     // clock outputs: remaining high ticks
-    void tickOutputs(bool reset, bool pulse, bool frozen, uint32_t interval);
+    void tickOutputs(bool reset, bool pulse, bool stopped, uint32_t interval);
     uint32_t _clockOutputTicks = 0;
     uint32_t _resetOutputTicks = 0;
     bool _startPending = false;
@@ -287,7 +313,6 @@ private:
     // pulse clock for midi out (mux div 1), restarts on transport start and mux reset
     uint32_t _pulseCounter = 0;
     bool _pulseStarted = false;
-    bool _lastFrozen = false;
 
     // sounding control notes: where they were sent, so the note off matches even if settings change
     enum PortMask : uint8_t { PortMidi = 1, PortUsb = 2 };
@@ -313,7 +338,8 @@ private:
     uint8_t _remotePendingPulses = 0;
     bool _remoteResetPending = false;
     bool _remotePulse = false;
-    bool _remoteFrozen = false;
+    bool _remoteFreezeNote = false;     // held notes: both freeze the tracks, only the freeze note stops CLK OUT
+    bool _remoteRepeatNote = false;
     bool _remoteLastPulseValid = false;
     bool _remoteTimedOut = true;
     uint32_t _remoteLastPulseTick = 0;

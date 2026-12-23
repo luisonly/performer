@@ -44,8 +44,9 @@ private:
     void handleKeys();
     // live stutter (doc/STUTTER_LOOP_SPEC.md, 3): Shift + Page + T1-T8 loops the last 1-8 steps while T is held.
     // Returns true if the key event was taken (not passed to the pages).
-    bool handleStutterKey(Key key, bool isDown);
-    void drawStutter();
+    // Beat repeat (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7.3): the same with S1-S8, CLK OUT keeps running.
+    bool handleLiveLoopKey(Key key, bool isDown);
+    void drawLiveLoop();
     void handleEncoder();
     void handleMidi();
 
@@ -71,8 +72,12 @@ private:
     KeyState _pageKeyState;
     KeyState _globalKeyState;
     KeyPressEventTracker _keyPressEventTracker;
-    uint8_t _stutterKeys = 0;       // track buttons held as stutter keys
-    int8_t _stutterTrack = -1;      // the one setting the loop length
+    struct LiveLoopKeys {
+        uint8_t held = 0;       // buttons held
+        int8_t current = -1;    // the one setting the loop length
+    };
+    LiveLoopKeys _stutterKeys;  // T1-T8
+    LiveLoopKeys _repeatKeys;   // S1-S8
     Leds _leds;
 
     MessageManager _messageManager;

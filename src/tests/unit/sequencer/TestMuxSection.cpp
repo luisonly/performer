@@ -1292,6 +1292,45 @@ UNIT_TEST("MuxSection") {
         project.clear();
     }
 
+    CASE("repeat note and freeze clk out: defaults, round trip, version 56 loads E0 / Stop; overlaps are reported") {
+        auto &project = projectARef();
+        project.clear();
+        auto &section = project.muxSection();
+        auto &midi = section.midi();
+        expectEqual(midi.outNote(MuxMidiConfig::Repeat), 16);
+        expectEqual(midi.inNote(MuxMidiConfig::Repeat), 16);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        midi.setInNote(MuxMidiConfig::Repeat, 13);
+        expectEqual((const char *)MuxMidiListModel::conflicts(project).first, "SameNote");
+        midi.setInNote(MuxMidiConfig::Repeat, 25);
+        expectEqual((const char *)MuxMidiListModel::conflicts(project).first, "LoopNote");
+        midi.setInNote(MuxMidiConfig::Repeat, 50);
+        midi.setOutNote(MuxMidiConfig::Repeat, 51);
+        midi.setInNote(MuxMidiConfig::Freeze, 52);
+        midi.setOutLoopBaseNote(70);
+        section.setFreezeClockRun(true);
+
+        for (auto version : { ProjectVersion::Latest, ProjectVersion::Version56 }) {
+            bool latest = version == ProjectVersion::Latest;
+            std::vector<uint8_t> buffer(256 * 1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+            section.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
+            static MuxSection b;
+            b.clear();
+            b.read(reader);
+            expectEqual(b.midi().inNote(MuxMidiConfig::Repeat), latest ? 50 : 16);
+            expectEqual(b.midi().outNote(MuxMidiConfig::Repeat), latest ? 51 : 16);
+            expectEqual(b.midi().inNote(MuxMidiConfig::Freeze), 52);
+            expectEqual(b.midi().outNote(MuxMidiConfig::Clock), 13);
+            expectEqual(b.midi().outLoopBaseNote(), 70);
+            expectEqual(b.freezeClockRun(), latest);
+        }
+        project.clear();
+    }
+
     CASE("mux out source: default Auto, version 55 loads Internal, USB echo conflict") {
         MuxMidiConfig midi;
         midi.clear();

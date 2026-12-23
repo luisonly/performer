@@ -167,6 +167,9 @@ enum ProjectVersion {
     // added MuxMidiConfig::outSource
     Version56 = 56,
 
+    // added MuxMidiConfig repeat notes, MuxSection::freezeClockRun
+    Version57 = 57,
+
 
     // automatically derive latest version
     Last,

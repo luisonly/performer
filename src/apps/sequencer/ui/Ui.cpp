@@ -95,7 +95,7 @@ void Ui::update() {
             _pageManager.draw(_canvas);
             _messageManager.update();
             _messageManager.draw(_canvas);
-            drawStutter();
+            drawLiveLoop();
             _screensaver.incScreenOnTicks(intervalTicks);
         } else {
             _screensaver.on();
@@ -142,7 +142,7 @@ void Ui::handleKeys() {
         _globalKeyState[event.value()] = isDown;
         Key key(event.value(), _globalKeyState);
 
-        if (handleStutterKey(key, isDown)) {
+        if (handleLiveLoopKey(key, isDown)) {
             continue;
         }
 
@@ -157,49 +157,57 @@ void Ui::handleKeys() {
     }
 }
 
-bool Ui::handleStutterKey(Key key, bool isDown) {
-    if (!key.isTrack()) {
+bool Ui::handleLiveLoopKey(Key key, bool isDown) {
+    bool stutter = key.isTrack();
+    bool repeat = key.isStep() && key.step() < 8;
+    if (!stutter && !repeat) {
         return false;
     }
-    int track = key.track();
-    uint8_t bit = 1 << track;
+    auto &loop = stutter ? _stutterKeys : _repeatKeys;
+    int index = stutter ? key.track() : key.step();
+    uint8_t bit = 1 << index;
 
     if (isDown) {
-        // a stutter starts with Shift + Page held; once running, any other track button switches the length
+        // a loop starts with Shift + Page held; once running, any other of its buttons switches the length
         bool start = key.shiftModifier() && key.pageModifier();
-        if (!start && _stutterKeys == 0) {
+        if (!start && loop.held == 0) {
             return false;
         }
-        _stutterKeys |= bit;
-        _stutterTrack = track;
+        loop.held |= bit;
+        loop.current = index;
     } else {
-        if (!(_stutterKeys & bit)) {
+        if (!(loop.held & bit)) {
             return false;
         }
-        _stutterKeys &= ~bit;
-        if (_stutterTrack == track) {
-            // back to a stutter key still held (the lowest), else off
-            _stutterTrack = -1;
+        loop.held &= ~bit;
+        if (loop.current == index) {
+            // back to a button still held (the lowest), else off
+            loop.current = -1;
             for (int i = 0; i < 8; ++i) {
-                if (_stutterKeys & (1 << i)) {
-                    _stutterTrack = i;
+                if (loop.held & (1 << i)) {
+                    loop.current = i;
                     break;
                 }
             }
         }
     }
 
-    // the mux section ignores it in MuxSlave (slaves follow the master's loop notes)
-    _engine.muxEngine().setStutter(_stutterTrack + 1);
+    // the mux section ignores both in MuxSlave (slaves follow the master's notes)
+    if (stutter) {
+        _engine.muxEngine().setStutter(loop.current + 1, isDown);
+    } else {
+        _engine.muxEngine().setBeatRepeat(loop.current + 1, isDown);
+    }
     return true;
 }
 
-void Ui::drawStutter() {
+void Ui::drawLiveLoop() {
     const auto &mux = _engine.muxEngine();
-    if (!mux.stutterActive()) {
+    int length = mux.liveLoopLength();
+    if (length == 0) {
         return;
     }
-    FixedStringBuilder<16> str("STUTTER %d", mux.stutter());
+    FixedStringBuilder<16> str("%s %d", mux.beatRepeatLeads() ? "REPEAT" : "STUTTER", length);
     WindowPainter::drawFrame(_canvas, 88, 22, 80, 20);
     _canvas.setFont(Font::Small);
     _canvas.setColor(Color::Bright);

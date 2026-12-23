@@ -280,6 +280,7 @@ public:
         Clock,
         Reset,
         Freeze,
+        Repeat,     // a freeze that keeps CLK OUT running (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7)
         ControlCount
     };
 
@@ -288,16 +289,17 @@ public:
         case Clock:         return "Clock";
         case Reset:         return "Reset";
         case Freeze:        return "Freeze";
+        case Repeat:        return "Repeat";
         case ControlCount:  break;
         }
         return nullptr;
     }
 
-    // defaults (doc/GATE_FREEZE_SPEC.md, 4): mux midi out on, channel 15, C#0 / D0 / D#0
-    // (MIDI notes 13 / 14 / 15 with the firmware's octave convention, C4 = 60)
+    // defaults (doc/GATE_FREEZE_SPEC.md, 4): mux midi out on, channel 15, C#0 / D0 / D#0 / E0
+    // (MIDI notes 13 / 14 / 15 / 16 with the firmware's octave convention, C4 = 60)
     static constexpr bool DefaultSendEnabled = true;
     static constexpr int DefaultChannel = 14; // 0-based
-    static constexpr int DefaultNotes[ControlCount] = { 13, 14, 15 };
+    static constexpr int DefaultNotes[ControlCount] = { 13, 14, 15, 16 };
 
     static void printChannel(StringBuilder &str, int channel) { str("%d", channel + 1); }
     static void printNote(StringBuilder &str, int note) {
@@ -420,7 +422,19 @@ public:
         return (length >= 1 && length <= LoopNoteCount) ? length : 0;
     }
 
-    // a clock / reset / freeze note inside the loop note range (in or out): that loop length can't be sent / received
+    // two control notes on the same note (in or out): only the first one works
+    bool controlNoteOverlap() const {
+        for (int i = 0; i < ControlCount; ++i) {
+            for (int j = i + 1; j < ControlCount; ++j) {
+                if (_inNotes[i] == _inNotes[j] || _outNotes[i] == _outNotes[j]) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // a clock / reset / freeze / repeat note inside the loop note range (in or out): that loop length can't be sent / received
     bool loopNoteOverlap() const {
         for (int i = 0; i < ControlCount; ++i) {
             if ((_inNotes[i] >= _inLoopBaseNote && _inNotes[i] < _inLoopBaseNote + LoopNoteCount) ||
@@ -575,6 +589,14 @@ public:
         }
     }
 
+    // freeze clk out (per project, doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7): what the unit's own freeze sources do to CLK OUT.
+    // Stop: silent while frozen (freeze), Run: keeps pulsing (repeat). Beat repeat always keeps it running.
+
+    bool freezeClockRun() const { return _freezeClockRun; }
+    void setFreezeClockRun(bool run) { _freezeClockRun = run; }
+    void editFreezeClockRun(int value, bool shift) { setFreezeClockRun(value > 0); }
+    void printFreezeClockRun(StringBuilder &str) const { str(_freezeClockRun ? "Run" : "Stop"); }
+
     // MIDI sync settings (per project)
 
     const MuxMidiConfig &midi() const { return _midi; }
@@ -589,6 +611,7 @@ public:
 
 private:
     uint8_t _resetMeasure = 0;
+    bool _freezeClockRun = false;
     MuxMidiConfig _midi;
     std::array<MuxClockSequence, SequenceCount> _clockSequences;
     std::array<MuxFreezeSequence, SequenceCount> _freezeSequences;

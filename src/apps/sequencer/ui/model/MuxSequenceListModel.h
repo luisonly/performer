@@ -8,6 +8,7 @@
 
 // Settings of a mux sequence (clock speed or freeze), used for quick edit on the mux edit pages.
 // MuxResetMeasure is the mux section's own (per project) reset measure, edited from the clock speed page.
+// FreezeClockOut (per project) is edited from the freeze page: CLK OUT stops or keeps running while frozen.
 // FreezeMuxClk is a clock speed sequence setting (doc/GATE_FREEZE_SPEC.md, 5), only available on the clock speed page.
 class MuxSequenceListModel : public ListModel {
 public:
@@ -19,6 +20,7 @@ public:
         ResetMeasure,
         MuxResetMeasure,
         FreezeMuxClk,
+        FreezeClockOut,
         Last
     };
 
@@ -57,6 +59,7 @@ public:
         case ResetMeasure:  _sequence->editResetMeasure(value, shift); break;
         case MuxResetMeasure: _section->editResetMeasure(value, shift); break;
         case FreezeMuxClk:  if (_clockSequence) _clockSequence->editFreezeMuxClk(value, shift); break;
+        case FreezeClockOut:_section->editFreezeClockRun(value, shift); break;
         case Last:          break;
         }
     }
@@ -73,6 +76,8 @@ public:
             return int(Types::RunMode::Last);
         case FreezeMuxClk:
             return _clockSequence ? 2 : -1;
+        case FreezeClockOut:
+            return 2;
         case Last:
             break;
         }
@@ -88,6 +93,7 @@ public:
         case ResetMeasure:  return _sequence->resetMeasure();
         case MuxResetMeasure: return _section->resetMeasure();
         case FreezeMuxClk:  return _clockSequence ? int(_clockSequence->freezeMuxClk()) : -1;
+        case FreezeClockOut:return int(_section->freezeClockRun());
         case Last:          break;
         }
         return -1;
@@ -105,6 +111,7 @@ public:
         case ResetMeasure:  _sequence->setResetMeasure(index); break;
         case MuxResetMeasure: _section->setResetMeasure(index); break;
         case FreezeMuxClk:  if (_clockSequence) _clockSequence->setFreezeMuxClk(index != 0); break;
+        case FreezeClockOut:_section->setFreezeClockRun(index != 0); break;
         case Last:          break;
         }
     }
@@ -121,6 +128,7 @@ private:
         case ResetMeasure:  return "Reset Measure";
         case MuxResetMeasure: return "Mux Reset";
         case FreezeMuxClk:  return "Freeze Mux Clk";
+        case FreezeClockOut:return "Freeze CLK OUT";
         case Last:          break;
         }
         return nullptr;
@@ -135,6 +143,7 @@ private:
         case ResetMeasure:  _sequence->printResetMeasure(str); break;
         case MuxResetMeasure: _section->printResetMeasure(str); break;
         case FreezeMuxClk:  if (_clockSequence) _clockSequence->printFreezeMuxClk(str); break;
+        case FreezeClockOut:_section->printFreezeClockRun(str); break;
         case Last:          break;
         }
     }

@@ -3709,7 +3709,7 @@ UNIT_TEST("MuxEngine") {
         h.simulator->wait(5);
         h.simulator->setButton(Key::Track2, true);
         h.simulator->wait(20);
-        expectFalse(h.engine().muxEngine().stutterActive());
+        expectEqual(h.engine().muxEngine().liveLoopLength(), 0);
         expectFalse(h.engine().muxEngine().frozen());
         h.simulator->setButton(Key::Track2, false);
         h.simulator->setButton(Key::Shift, false);
@@ -4279,6 +4279,213 @@ UNIT_TEST("MuxEngine") {
         extRun(h, 96 * 8, freeze);
         expectTrue(h.midi.ticks(true, 13, 15, 1).size() >= 16);
         expectEqual(h.midi.ticks(true, 15, 15, 1).size(), size_t(0));
+    }
+
+    // doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7: freeze (CLK OUT stops) and repeat (CLK OUT keeps running)
+    constexpr int RepeatNote = 16;
+    // note ons / offs other than clock notes on a port: note, negative for an off
+    auto heldNotes = [&] (const Harness &h, int port) {
+        std::vector<int> result;
+        for (const auto &n : sentNotes(h, port)) {
+            if (n[2] != ClockNote) result.push_back(n[0] ? n[2] : -n[2]);
+        }
+        return result;
+    };
+    auto printInts = [] (const char *name, const std::vector<int> &values) {
+        printf("%s:", name);
+        for (int v : values) printf(" %d", v);
+        printf("\n");
+    };
+    auto clockRises = [] (const Harness &h, uint32_t from, uint32_t to) {
+        size_t count = 0;
+        for (auto t : h.dio.ticks(0, true)) count += t >= from && t < to ? 1 : 0;
+        return count;
+    };
+
+    CASE("beat repeat: shift + page + S3 loops 3 steps, CLK OUT keeps running, repeat note; a stutter joining is a freeze") {
+        Harness &h = midiHarness();
+        h.simulator->wait(400);
+        const Page *top = h.app->ui.topPage();
+        h.midi.events.clear();
+        h.dio.edges.clear();
+        GateRecorder r { 0 };
+        std::vector<int> steps, lengths;
+        h.run(48 * 19, [&] (uint32_t tick) {
+            auto set = [&] (int key, bool pressed) { h.simulator->setButton(key, pressed); };
+            if (tick == 245) set(Key::Page, true);
+            if (tick == 247) set(Key::Shift, true);
+            if (tick == 250) set(Key::Step2, true);
+            // T5 pressed last: stutter 5 leads; T5 released: back to repeat 3
+            if (tick == 440) set(Key::Track4, true);
+            if (tick == 650) set(Key::Track4, false);
+            if (tick == 700) { set(Key::Shift, false); set(Key::Page, false); }
+            if (tick == 780) set(Key::Step2, false);
+            int length = h.engine().muxEngine().liveLoopLength();
+            if (lengths.empty() || lengths.back() != length) lengths.push_back(length);
+            size_t before = r.rises.size();
+            r.observe(h, tick);
+            if (r.rises.size() != before) steps.push_back(h.trackEngine(0).as<NoteTrackEngine>().currentStep());
+        });
+        printInts("beat repeat steps", steps);
+        // the same steps as the stutter test
+        expectTrue(steps == std::vector<int>({ 0, 1, 2, 3, 4, 5, 3, 4, 5, 3, 0, 1, 2, 3, 1, 2, 3, 6, 7, 8 }));
+        expectTrue(lengths == std::vector<int>({ 0, 3, 5, 3, 0 }));
+        expectTrue(h.app->ui.topPage() == top);
+        // CLK OUT: a pulse every 48 ticks except while the stutter is held (480, 528, 576, 624)
+        expectEqual(clockRises(h, 0, 440), size_t(10));
+        expectEqual(clockRises(h, 445, 650), size_t(0));
+        expectEqual(clockRises(h, 655, 912), size_t(5));
+        // loop note first, new kind on before the old one goes off
+        auto notes = heldNotes(h, 0);
+        printInts("beat repeat notes", notes);
+        std::vector<int> held;
+        for (int n : notes) if (std::abs(n) == FreezeNote || std::abs(n) == RepeatNote || n > 0) held.push_back(n);
+        expectTrue(held == std::vector<int>({ 26, RepeatNote, 28, FreezeNote, -RepeatNote, 26, RepeatNote, -FreezeNote, -RepeatNote }));
+    }
+
+    CASE("freeze clk out: Stop (default) / Run for the freeze sequence, manual, octa and stutter; octa out unchanged") {
+        Harness &h = midiHarness();
+        auto &section = h.project().muxSection();
+        expectFalse(section.freezeClockRun());
+        section.freezeSequence(0).setLastStep(63);
+        section.freezeSequence(0).setStep(3, true);     // frozen 144 - 191
+        section.midi().setOctaOutEnabled(true);
+        for (bool run : { false, true }) {
+            section.setFreezeClockRun(run);
+            h.simulator->wait(10);
+            h.midi.events.clear();
+            h.dio.edges.clear();
+            h.run(48 * 14, [&] (uint32_t tick) {
+                auto &mux = h.engine().muxEngine();
+                if (tick == 250) mux.setManualFreeze(true);
+                if (tick == 350) mux.setManualFreeze(false);
+                if (tick == 450) mux.setStutter(2);
+                if (tick == 550) mux.setStutter(0);
+            });
+            auto notes = heldNotes(h, 0);
+            printInts(run ? "run" : "stop", notes);
+            int note = run ? RepeatNote : FreezeNote;
+            expectEqual(h.midi.ticks(true, note).size(), size_t(3));
+            expectEqual(h.midi.ticks(false, note).size(), size_t(3));
+            expectEqual(h.midi.ticks(true, run ? FreezeNote : RepeatNote).size(), size_t(0));
+            expectEqual(clockRises(h, 0, 672), size_t(run ? 14 : 9));
+            size_t octa = 0;
+            for (const auto &e : h.midi.events) octa += e.message.isControlChange() && e.message.controlNumber() == 48 ? 1 : 0;
+            expectEqual(octa, size_t(6));
+        }
+        h.project().clear();
+        h.simulator->wait(10);
+    }
+
+    CASE("repeat note in MuxSlave: freezes and loops, only the freeze note stops CLK OUT; own setting for own sources only") {
+        Harness &h = midiHarness();
+        auto &midi = h.project().muxSection().midi();
+        midi.setOutPort(MuxMidiConfig::Port::Usb);
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+        auto &mux = h.engine().muxEngine();
+        for (bool run : { false, true }) {
+            h.project().muxSection().setFreezeClockRun(run);
+            h.simulator->sendMidi(0, MidiMessage(MidiMessage::Start));
+            h.simulator->wait(10);
+            h.midi.events.clear();
+            auto note = [&] (int note, bool on) {
+                h.simulator->sendMidi(0, on ? MidiMessage::makeNoteOn(14, note, 127) : MidiMessage::makeNoteOff(14, note));
+                h.simulator->wait(5);
+            };
+            // 4 received clock notes, 100 ms apart: how many of them reach CLK OUT
+            auto pulses = [&] () {
+                h.dio.edges.clear();
+                for (int i = 0; i < 4; ++i) {
+                    note(ClockNote, true);
+                    h.simulator->wait(40);
+                    note(ClockNote, false);
+                    h.simulator->wait(50);
+                }
+                return int(h.dio.ticks(0, true).size());
+            };
+            auto step = [&] () { return h.trackEngine(0).as<NoteTrackEngine>().currentStep(); };
+            expectEqual(pulses(), 4);
+            note(24, true); note(24, false); note(RepeatNote, true);
+            int held = step();
+            expectTrue(mux.frozen());
+            expectEqual(pulses(), 4);
+            expectEqual(step(), held);
+            note(FreezeNote, true);
+            expectEqual(pulses(), 0);
+            note(RepeatNote, false);
+            expectTrue(mux.frozen());
+            expectEqual(pulses(), 0);
+            note(RepeatNote, true);
+            note(FreezeNote, false);
+            expectTrue(mux.frozen());
+            expectEqual(pulses(), 4);
+            expectEqual(step(), held);
+            // own source on top: its kind is this unit's setting
+            mux.setManualFreeze(true);
+            expectEqual(pulses(), run ? 4 : 0);
+            mux.setManualFreeze(false);
+            // passed on like the others
+            expectTrue(heldNotes(h, 1) == std::vector<int>({ 24, -24, RepeatNote, FreezeNote, -RepeatNote, RepeatNote, -FreezeNote }));
+            // watchdog: released, here and downstream
+            h.midi.events.clear();
+            h.simulator->wait(2500);
+            expectFalse(mux.frozen());
+            expectTrue(heldNotes(h, 1) == std::vector<int>({ -RepeatNote }));
+            note(ClockNote, true); note(ClockNote, false);
+            expectTrue(mux.frozen());
+            expectTrue(heldNotes(h, 1) == std::vector<int>({ -RepeatNote, 24, -24, RepeatNote }));
+            h.simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+            h.simulator->wait(200);
+            expectFalse(mux.frozen());
+        }
+        h.project().clear();
+        h.simulator->wait(10);
+    }
+
+    CASE("mux ext: a received repeat note loops ext tracks; ext freeze to mux: internal tracks too, CLK OUT keeps running") {
+        Harness &h = harness();
+        for (int note : { RepeatNote, FreezeNote }) {
+            for (bool toMux : { false, true }) {
+                extSetup(h, true, toMux);
+                h.dio.edges.clear();
+                auto run = extRun(h, 96 * 8, {
+                    { 250, MidiMessage::makeNoteOn(14, 24, 127) }, { 251, MidiMessage::makeNoteOn(14, note, 127) },
+                    { 252, MidiMessage::makeNoteOff(14, 24) }, { 600, MidiMessage::makeNoteOff(14, note) },
+                });
+                printExt("ext repeat / freeze", run);
+                // held on step 2 (212) for the clock notes at 308 - 596, then 3 at 692
+                expectTrue(run.steps[2] == std::vector<int>({ 0, 1, 2, 3 }));
+                expectEqual(run.steps[0].size() < 12, toMux);
+                // CLK OUT follows the own mux section: silent only if the received freeze applies to it
+                expectEqual(clockRises(h, 260, 600), size_t(note == FreezeNote && toMux ? 0 : 7));
+            }
+        }
+        h.project().clear();
+        h.simulator->wait(10);
+    }
+
+    CASE("freeze clk out: page + S14 on the Freeze page") {
+        Harness &h = harness();
+        h.project().clear();
+        h.simulator->wait(400);
+        showPage(h, Key::Track6);
+        h.simulator->wait(400);
+        h.simulator->setButton(Key::Page, true);
+        h.simulator->wait(5);
+        h.simulator->setButton(Key::Step13, true);
+        h.simulator->wait(5);
+        h.simulator->rotateEncoder(1);
+        h.simulator->wait(5);
+        expectTrue(h.project().muxSection().freezeClockRun());
+        h.simulator->rotateEncoder(-1);
+        h.simulator->wait(5);
+        expectFalse(h.project().muxSection().freezeClockRun());
+        expectEqual(h.project().muxSection().resetMeasure(), 0);
+        h.simulator->setButton(Key::Step13, false);
+        h.simulator->setButton(Key::Page, false);
+        h.simulator->wait(400);
+        showPage(h, PageKeyMap::Track);
     }
 
     CASE("mux ext: settings, conflict when in and out share port and channel, version 51 loads off") {
