@@ -128,7 +128,7 @@ private:
         case ResetMeasure:  return "Reset Measure";
         case MuxResetMeasure: return "Mux Reset";
         case FreezeMuxClk:  return "Freeze Mux Clk";
-        case FreezeClockOut:return "Freeze CLK OUT";
+        case FreezeClockOut:return "Frz CLK OUT";
         case Last:          break;
         }
         return nullptr;

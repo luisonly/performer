@@ -28,7 +28,7 @@ void SdRandomOptionsPage::setView(View view, int track) {
 
 void SdRandomOptionsPage::draw(Canvas &canvas) {
     WindowPainter::clear(canvas);
-    WindowPainter::drawHeader(canvas, _model, _engine, "SD RANDOM OPT");
+    WindowPainter::drawHeader(canvas, _model, _engine, "SD OPTIONS");
 
     const auto &options = _project.sdRandomOptions();
     FixedStringBuilder<24> title;
@@ -38,10 +38,10 @@ void SdRandomOptionsPage::draw(Canvas &canvas) {
         break;
     // no shape enabled: randomizing keeps the shapes
     case View::VelModShapes:
-        title(options.anyVelModShape() ? "VEL/MOD SHAPES" : "NONE: SHAPES KEPT");
+        title(options.anyVelModShape() ? "V/M SHAPES" : "ALL OFF: KEPT");
         break;
     case View::CurveShapes:
-        title(options.anyCurveShape() ? "CURVE SHAPES" : "NONE: SHAPES KEPT");
+        title(options.anyCurveShape() ? "CURVE SHAPES" : "ALL OFF: KEPT");
         break;
     }
     WindowPainter::drawActiveFunction(canvas, title);

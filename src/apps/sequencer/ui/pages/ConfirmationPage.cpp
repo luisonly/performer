@@ -4,6 +4,8 @@
 
 #include "core/utils/StringBuilder.h"
 
+#include <algorithm>
+
 enum class Function {
     No  = 3,
     Yes = 4,
@@ -42,7 +44,8 @@ void ConfirmationPage::draw(Canvas &canvas) {
     for (const char *c = _text; *c; ++c) {
         lines += *c == '\n' ? 1 : 0;
     }
-    int y = 32 - lines * 4;
+    // many lines move up, clear of the footer
+    int y = std::min(32 - lines * 4, 52 - lines * 8);
     for (const char *line = _text; ; ) {
         FixedStringBuilder<64> str;
         const char *end = line;
