@@ -15,10 +15,12 @@
 enum class Function {
     All     = 0,
     None    = 1,
+    Options = 2,
+    Revert  = 3,
     Go      = 4,
 };
 
-static const char *functionNames[] = { "ALL", "NONE", nullptr, nullptr, "GO" };
+static const char *functionNames[] = { "ALL", "NONE", "OPTIONS", "REVERT", "GO" };
 
 static const char *shortModeName(Track::TrackMode mode) {
     switch (mode) {
@@ -34,8 +36,7 @@ static const char *shortModeName(Track::TrackMode mode) {
 }
 
 SdRandomPage::SdRandomPage(PageManager &manager, PageContext &context) :
-    BasePage(manager, context),
-    _density(SdRandom::DefaultDensity)
+    BasePage(manager, context)
 {}
 
 void SdRandomPage::enter() {
@@ -68,10 +69,6 @@ void SdRandomPage::draw(Canvas &canvas) {
         canvas.drawText(x, y, str);
         canvas.drawText(x + 42, y, isAvailable ? (isSelected ? "[x]" : "[ ]") : " --");
     }
-
-    canvas.setColor(Color::Bright);
-    FixedStringBuilder<24> density("GATE DENSITY %d%%", _density);
-    canvas.drawText(8, 48, density);
 }
 
 void SdRandomPage::updateLeds(Leds &leds) {
@@ -110,6 +107,12 @@ void SdRandomPage::keyPress(KeyPressEvent &event) {
         case Function::None:
             _selected = 0;
             break;
+        case Function::Options:
+            _manager.pages().sdRandomOptions.show();
+            break;
+        case Function::Revert:
+            revert();
+            break;
         case Function::Go:
             go();
             break;
@@ -119,9 +122,43 @@ void SdRandomPage::keyPress(KeyPressEvent &event) {
     }
 }
 
-void SdRandomPage::encoder(EncoderEvent &event) {
-    _density = clamp(int(_density) + event.value() * 10, 0, 100);
-    event.consume();
+// "T1 T2: gates, VEL, MOD", one line for all tracks with the same changes; false if nothing changes
+bool SdRandomPage::describe(uint8_t tracks) {
+    const auto &options = _project.sdRandomOptions();
+    auto changes = [&] (int track) {
+        if (track >= SdRandomOptions::NoteTrackCount) {
+            return options.curveTrack(track).curves ? 16 : 0;
+        }
+        const auto &o = options.noteTrack(track);
+        return (o.gates ? 1 : 0) | (o.notes ? 2 : 0) | (o.vel ? 4 : 0) | (o.mod ? 8 : 0);
+    };
+    static const char *names[] = { "gates", "notes", "VEL", "MOD", "curves" };
+
+    _confirmText.reset();
+    _confirmText("Randomize?");
+    bool any = false;
+    for (int first = 0; first < CONFIG_TRACK_COUNT; ++first) {
+        int change = changes(first);
+        if (!(tracks & (1 << first)) || change == 0) {
+            continue;
+        }
+        any = true;
+        _confirmText("\n");
+        for (int track = first; track < CONFIG_TRACK_COUNT; ++track) {
+            if ((tracks & (1 << track)) && changes(track) == change) {
+                _confirmText(track == first ? "T%d" : " T%d", track + 1);
+                tracks &= ~(1 << track);
+            }
+        }
+        const char *separator = ": ";
+        for (int i = 0; i < 5; ++i) {
+            if (change & (1 << i)) {
+                _confirmText("%s%s", separator, names[i]);
+                separator = ", ";
+            }
+        }
+    }
+    return any;
 }
 
 void SdRandomPage::go() {
@@ -130,24 +167,31 @@ void SdRandomPage::go() {
         showMessage("No tracks selected");
         return;
     }
-
-    _confirmText.reset();
-    _confirmText("Randomize tracks");
-    const char *separator = " ";
-    for (int track = 0; track < CONFIG_TRACK_COUNT; ++track) {
-        if (tracks & (1 << track)) {
-            _confirmText("%s%d", separator, track + 1);
-            separator = ", ";
-        }
+    if (!describe(tracks)) {
+        showMessage("All options are off");
+        return;
     }
-    _confirmText("?");
 
     _manager.pages().confirmation.show(_confirmText, [this, tracks] (bool result) {
         if (result) {
+            // with a snapshot active, its own REVERT (pattern page) brings the patterns back
+            _project.playState().createBackup(tracks);
             uint32_t seed = SdRandom::newBaseSeed(os::ticks());
-            SdRandom::randomize(_project, tracks, seed, _density);
+            SdRandom::randomize(_project, tracks, seed, _project.sdRandomOptions());
             FixedStringBuilder<32> str("Randomized, seed %04X", unsigned(seed & 0xffff));
             showMessage(str);
         }
     }, true);
+}
+
+void SdRandomPage::revert() {
+    auto &playState = _project.playState();
+    if (playState.snapshotActive()) {
+        showMessage("Snapshot: revert on Pattern page");
+    } else if (playState.backupTracks() == 0) {
+        showMessage("Nothing to revert");
+    } else {
+        playState.restoreBackup();
+        showMessage("Reverted");
+    }
 }

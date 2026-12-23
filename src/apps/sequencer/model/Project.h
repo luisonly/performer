@@ -14,6 +14,7 @@
 #include "MidiOutput.h"
 #include "MuxSection.h"
 #include "VelModSection.h"
+#include "SdRandomOptions.h"
 #include "Serialize.h"
 #include "FileDefs.h"
 
@@ -419,6 +420,11 @@ public:
     const VelModSection &velMod() const { return _velMod; }
           VelModSection &velMod()       { return _velMod; }
 
+    // sdRandomOptions
+
+    const SdRandomOptions &sdRandomOptions() const { return _sdRandomOptions; }
+          SdRandomOptions &sdRandomOptions()       { return _sdRandomOptions; }
+
     // pattern the mux section currently plays (follows track 1)
     int muxPatternIndex() const { return _playState.trackState(MuxSection::PatternTrackIndex).pattern(); }
 
@@ -721,6 +727,7 @@ private:
     MidiOutput _midiOutput;
     MuxSection _muxSection;
     VelModSection _velMod;
+    SdRandomOptions _sdRandomOptions;
 
     uint8_t _stepsToStop;
     uint8_t _recordDelay;

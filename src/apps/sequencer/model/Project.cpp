@@ -63,6 +63,7 @@ void Project::clear() {
     _midiOutput.clear();
     _muxSection.clear();
     _velMod.clear();
+    _sdRandomOptions.clear();
 
     for (auto &userScale : UserScale::userScales) {
         userScale.clear();
@@ -104,6 +105,7 @@ void Project::clearPattern(int patternIndex) {
 void Project::setTrackMode(int trackIndex, Track::TrackMode trackMode) {
     // TODO make sure engine is synced to this before updating UI
     _playState.revertSnapshot();
+    _playState.dropBackup();
     _tracks[trackIndex].setTrackMode(trackMode);
     _observable.notify(TrackModeChanged);
 }
@@ -144,6 +146,7 @@ void Project::write(VersionedSerializedWriter &writer) const {
     writer.write(_useMultiCv);
     _muxSection.write(writer);
     _velMod.write(writer);
+    _sdRandomOptions.write(writer);
 
     writer.writeHash();
 
@@ -227,6 +230,11 @@ bool Project::read(VersionedSerializedReader &reader) {
                 _velMod.convertPattern(trackIndex, slot, firstStep, sequence.lastStep() - firstStep + 1, muxDiv);
             }
         }
+    }
+
+    // older projects: the defaults (from clear())
+    if (reader.dataVersion() >= ProjectVersion::Version55) {
+        _sdRandomOptions.read(reader);
     }
 
     bool success = reader.checkHash();

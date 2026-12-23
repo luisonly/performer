@@ -292,6 +292,13 @@ public:
     void commitSnapshot(int targetPattern = -1);
     bool snapshotActive() const { return _snapshot.active; }
 
+    // undo for SD Random: while no snapshot is active, its pattern slot keeps a copy of the playing patterns of the
+    // given tracks. Patterns can be changed freely; a snapshot, another track mode or another project drops the copy.
+    bool createBackup(uint8_t tracks);
+    uint8_t backupTracks() const { return _snapshot.active ? 0 : _snapshot.backupTracks; }
+    void restoreBackup();
+    void dropBackup() { _snapshot.backupTracks = 0; }
+
     // requests
 
     void cancelMuteRequests();
@@ -347,6 +354,7 @@ private:
 
     struct {
         bool active;
+        uint8_t backupTracks;
         uint8_t lastSelectedPatternIndex;
         uint8_t lastTrackPatternIndex[CONFIG_TRACK_COUNT];
     } _snapshot;

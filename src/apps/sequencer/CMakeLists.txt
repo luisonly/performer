@@ -42,6 +42,7 @@ set(sources
     model/MidiCvTrack.cpp
     model/MidiOutput.cpp
     model/MuxSection.cpp
+    model/SdRandomOptions.cpp
     model/VelModSection.cpp
     model/Model.cpp
     model/ModelUtils.cpp
@@ -99,6 +100,7 @@ set(sources
     ui/pages/MonitorPage.cpp
     ui/pages/MuxSequenceEditPage.cpp
     ui/pages/MuxMidiPage.cpp
+    ui/pages/SdRandomOptionsPage.cpp
     ui/pages/SdRandomPage.cpp
     ui/pages/NoteSequenceEditPage.cpp
     ui/pages/VelModEditPage.cpp

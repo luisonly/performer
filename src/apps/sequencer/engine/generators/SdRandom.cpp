@@ -1,10 +1,13 @@
 #include "SdRandom.h"
 
-#include "RandomGenerator.h"
+#include "RangeRandomGenerator.h"
 #include "SequenceBuilder.h"
 
 #include "model/Project.h"
 
+#include "core/utils/Random.h"
+
+#include <algorithm>
 #include <bitset>
 #include <cmath>
 
@@ -20,7 +23,7 @@ uint32_t hash(uint32_t x) {
     return x;
 }
 
-// Writes one layer of a sequence's active range in place, for the Random generator. Unlike SequenceBuilderImpl it
+// Writes one layer of a sequence's active range in place, for the Range Random generator. Unlike SequenceBuilderImpl it
 // keeps no copy of the sequence (no revert: SD Random keeps its result), which keeps the UI task stack small.
 template<typename T>
 class LayerWriter : public SequenceBuilder {
@@ -60,147 +63,130 @@ private:
     Types::LayerRange _range;
 };
 
-// The same for a VEL / MOD curve, over the curve's own length (shape: one of the five VEL / MOD shapes,
-// min: level 0-63, max: value, VEL never below 1).
-class VelModWriter : public SequenceBuilder {
-public:
-    enum class Layer : uint8_t { Shape, Min, Max };
-
-    VelModWriter(VelModSection::Sequence &sequence, VelModSection::Kind kind, Layer layer, int firstStep, int length) :
-        _sequence(sequence),
-        _kind(kind),
-        _layer(layer),
-        _firstStep(firstStep),
-        _length(length)
-    {}
-
-    void revert() override {}
-    int originalLength() const override { return _length; }
-    float originalValue(int index) const override { return value(index); }
-
-    int length() const override { return _length; }
-    void setLength(int length) override {}
-
-    float value(int index) const override {
-        if (index < 0 || index >= _length) {
-            return 0.f;
-        }
-        const auto &step = _sequence[_firstStep + index];
-        switch (_layer) {
-        case Layer::Shape:  return (step.shape() + 0.5f) / VelModSection::ShapeCount;
-        case Layer::Min:    return float(step.minLevel()) / (VelModSection::LevelCount - 1);
-        case Layer::Max:    return float(VelModSection::maxValue(_kind, step) - lowest()) / (127 - lowest());
-        }
-        return 0.f;
-    }
-    void setValue(int index, float value) override {
-        if (index < 0 || index >= _length) {
-            return;
-        }
-        auto &step = _sequence[_firstStep + index];
-        value = clamp(value, 0.f, 1.f);
-        switch (_layer) {
-        case Layer::Shape:  step.setShape(int(value * VelModSection::ShapeCount)); break;   // every shape equally likely
-        case Layer::Min:    step.setMinLevel(int(std::round(value * (VelModSection::LevelCount - 1)))); break;
-        case Layer::Max:    step.setMaxValue(int(std::round(lowest() + value * (127 - lowest())))); break;
-        }
-    }
-
-    void clearSteps() override {}
-    void copyStep(int fromIndex, int toIndex) override {}
-    void clearLayer() override {}
-
-private:
-    int lowest() const { return VelModSection::lowestValue(_kind); }
-
-    VelModSection::Sequence &_sequence;
-    VelModSection::Kind _kind;
-    Layer _layer;
-    int _firstStep;
-    int _length;
-};
-
-// density 0-100 % -> Random generator bias: about 50 % + 10 % per bias step; 0 % and 100 % use the extremes so they
-// are exact (bias -5 / +5 would give 0.0 % / 99.6 %)
-int densityToBias(int density) {
-    density = clamp(density, 0, 100);
-    if (density == 0) {
-        return -10;
-    }
-    if (density == 100) {
-        return 10;
-    }
-    return (density - 50) / 10;
+// random value low ... high
+int randomValue(Random &rng, int low, int high) {
+    return std::min(high, low + int(rng.nextRange(high - low + 1)));
 }
 
-// runs the Random generator once over one layer: full range, no smoothing, its own seed
-void randomizeLayer(SequenceBuilder &builder, uint32_t seed, int bias = 0) {
-    std::bitset<CONFIG_STEP_COUNT> selected;
-    for (int i = 0; i < builder.length() && i < CONFIG_STEP_COUNT; ++i) {
-        selected.set(i);
+void randomRange(Random &rng, int low, int high, int &min, int &max) {
+    if (low > high) {
+        std::swap(low, high);
     }
-    RandomGenerator::Params params;
-    params.seed = seed & 0xffff;
-    params.smooth = 0;
-    params.bias = bias;
-    params.scale = 10;
-    RandomGenerator generator(builder, params, selected);   // the constructor writes the values
+    min = randomValue(rng, low, high);
+    max = randomValue(rng, low, high);
+    if (min > max) {
+        std::swap(min, max);
+    }
+}
+
+// random enabled shape, each equally often, -1 if none is enabled
+template<typename Enabled>
+int randomShape(Random &rng, int shapeCount, Enabled enabled) {
+    int count = 0;
+    for (int shape = 0; shape < shapeCount; ++shape) {
+        count += enabled(shape) ? 1 : 0;
+    }
+    int index = count > 0 ? randomValue(rng, 0, count - 1) : 0;
+    for (int shape = 0; shape < shapeCount; ++shape) {
+        if (enabled(shape) && index-- == 0) {
+            return shape;
+        }
+    }
+    return -1;
 }
 
 uint32_t layerSeed(uint32_t trackSeed, int layer) {
     return hash(trackSeed + 0x9e3779b9u * uint32_t(layer + 1));
 }
 
-void randomizeVelMod(VelModSection::Sequence &sequence, VelModSection::Kind kind, uint32_t seed, int firstStep, int length) {
-    VelModWriter shape(sequence, kind, VelModWriter::Layer::Shape, firstStep, length);
-    VelModWriter min(sequence, kind, VelModWriter::Layer::Min, firstStep, length);
-    VelModWriter max(sequence, kind, VelModWriter::Layer::Max, firstStep, length);
-    randomizeLayer(shape, layerSeed(seed, 0));
-    randomizeLayer(min, layerSeed(seed, 1));
-    randomizeLayer(max, layerSeed(seed, 2));
-    for (int i = firstStep; i < firstStep + length; ++i) {
+void randomizeVelMod(Project &project, int trackIndex, int pattern, VelModSection::Kind kind, uint32_t seed, const SdRandomOptions &options) {
+    auto &sequence = project.velMod().sequence(trackIndex, pattern, kind);
+    // over the curve's own length (mux div and length stay)
+    int length = project.velMod().settings(trackIndex, pattern, kind).length();
+    const auto &trackOptions = options.noteTrack(trackIndex);
+    int low = trackOptions.low[int(kind)];
+    int high = trackOptions.high[int(kind)];
+    if (low > high) {
+        std::swap(low, high);
+    }
+
+    Random rng(seed);
+    for (int i = 0; i < length; ++i) {
         auto &step = sequence[i];
-        int min = VelModSection::minValue(kind, step);
-        int max = VelModSection::maxValue(kind, step);
-        if (min > max) {
-            step.setMinLevel(VelModSection::valueToLevel(kind, max));
-            // the min level nearest to max can be one above it
-            step.setMaxValue(std::max(min, VelModSection::minValue(kind, step)));
+        int shape = randomShape(rng, VelModSection::ShapeCount, [&] (int shape) { return options.velModShape(shape); });
+        if (shape >= 0) {
+            step.setShape(shape);
+        }
+        int min, max;
+        randomRange(rng, low, high, min, max);
+        // min has levels in steps of about 2: the next one down, or up if that is below low (and not above max)
+        int level = VelModSection::valueToLevel(kind, min);
+        if (level > 0 && VelModSection::levelToValue(kind, level) > min) {
+            --level;
+        }
+        if (VelModSection::levelToValue(kind, level) < low && VelModSection::levelToValue(kind, level + 1) <= high) {
+            ++level;
+            max = std::max(max, VelModSection::levelToValue(kind, level));
+        }
+        step.setMinLevel(level);
+        step.setMaxValue(max);
+    }
+}
+
+void randomizeNotes(Project &project, NoteSequence &sequence, uint32_t seed, const SdRandomOptions::NoteTrackOptions &options) {
+    LayerWriter<NoteSequence> writer(sequence, NoteSequence::Layer::Note);
+    std::bitset<CONFIG_STEP_COUNT> selected;
+    for (int i = 0; i < writer.length() && i < CONFIG_STEP_COUNT; ++i) {
+        selected.set(i);
+    }
+    RangeRandomGenerator::Params params;
+    params.seed = seed & 0xffff;
+    params.baseNote = options.baseNote;
+    params.spread = options.spread;
+    // the constructor writes the notes
+    RangeRandomGenerator generator(writer, params, selected, sequence.selectedScale(project.scale()), sequence.selectedRootNote(project.rootNote()));
+}
+
+void randomizeNoteTrack(Project &project, int trackIndex, uint32_t seed, const SdRandomOptions &options) {
+    int pattern = project.playState().trackState(trackIndex).pattern();
+    auto &sequence = project.track(trackIndex).noteTrack().sequence(pattern);
+    const auto &trackOptions = options.noteTrack(trackIndex);
+
+    if (trackOptions.gates) {
+        Random rng(layerSeed(seed, 0));
+        for (int i = sequence.firstStep(); i <= sequence.lastStep(); ++i) {
+            sequence.step(i).setGate(randomValue(rng, 0, 99) < trackOptions.density);
+        }
+    }
+    if (trackOptions.notes) {
+        randomizeNotes(project, sequence, layerSeed(seed, 3), trackOptions);
+    }
+    for (int kind = 0; kind < int(VelModSection::Kind::Last); ++kind) {
+        if (trackOptions.enabled(VelModSection::Kind(kind))) {
+            randomizeVelMod(project, trackIndex, pattern, VelModSection::Kind(kind), layerSeed(seed, 1 + kind), options);
         }
     }
 }
 
-void randomizeNoteTrack(Project &project, int trackIndex, uint32_t seed, int density) {
-    int pattern = project.playState().trackState(trackIndex).pattern();
-    auto &sequence = project.track(trackIndex).noteTrack().sequence(pattern);
-
-    LayerWriter<NoteSequence> gate(sequence, NoteSequence::Layer::Gate);
-    randomizeLayer(gate, layerSeed(seed, 0), densityToBias(density));
-
-    // VEL / MOD over their own length (mux div and length stay)
-    auto &velMod = project.velMod();
-    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Vel), VelModSection::Kind::Vel, layerSeed(seed, 1), 0, velMod.settings(trackIndex, pattern, VelModSection::Kind::Vel).length());
-    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Mod), VelModSection::Kind::Mod, layerSeed(seed, 2), 0, velMod.settings(trackIndex, pattern, VelModSection::Kind::Mod).length());
-}
-
-void randomizeCurveTrack(Project &project, int trackIndex, uint32_t seed) {
+void randomizeCurveTrack(Project &project, int trackIndex, uint32_t seed, const SdRandomOptions &options) {
+    const auto &trackOptions = options.curveTrack(trackIndex);
+    if (!trackOptions.curves) {
+        return;
+    }
     int pattern = project.playState().trackState(trackIndex).pattern();
     auto &sequence = project.track(trackIndex).curveTrack().sequence(pattern);
 
-    LayerWriter<CurveSequence> shape(sequence, CurveSequence::Layer::Shape);
-    LayerWriter<CurveSequence> min(sequence, CurveSequence::Layer::Min);
-    LayerWriter<CurveSequence> max(sequence, CurveSequence::Layer::Max);
-    randomizeLayer(shape, layerSeed(seed, 0));
-    randomizeLayer(min, layerSeed(seed, 1));
-    randomizeLayer(max, layerSeed(seed, 2));
-
+    Random rng(layerSeed(seed, 0));
     for (int i = sequence.firstStep(); i <= sequence.lastStep(); ++i) {
         auto &step = sequence.step(i);
-        if (step.min() > step.max()) {
-            int min = step.min();
-            step.setMin(step.max());
-            step.setMax(min);
+        int shape = randomShape(rng, SdRandomOptions::CurveShapeCount, [&] (int shape) { return options.curveShape(shape); });
+        if (shape >= 0) {
+            step.setShape(shape);
         }
+        int min, max;
+        randomRange(rng, trackOptions.low, trackOptions.high, min, max);
+        step.setMin(min);
+        step.setMax(max);
     }
 }
 
@@ -235,16 +221,16 @@ uint32_t trackSeed(uint32_t baseSeed, int trackIndex) {
     return hash(baseSeed + 0x632be5abu * uint32_t(trackIndex + 1));
 }
 
-void randomize(Project &project, uint8_t tracks, uint32_t baseSeed, int density) {
+void randomize(Project &project, uint8_t tracks, uint32_t baseSeed, const SdRandomOptions &options) {
     for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
         if (!(tracks & (1 << trackIndex)) || !trackAvailable(project, trackIndex)) {
             continue;
         }
         uint32_t seed = trackSeed(baseSeed, trackIndex);
         if (trackIndex < 4) {
-            randomizeNoteTrack(project, trackIndex, seed, density);
+            randomizeNoteTrack(project, trackIndex, seed, options);
         } else {
-            randomizeCurveTrack(project, trackIndex, seed);
+            randomizeCurveTrack(project, trackIndex, seed, options);
         }
     }
 }

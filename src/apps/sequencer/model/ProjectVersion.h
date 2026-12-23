@@ -161,6 +161,9 @@ enum ProjectVersion {
     // added VelModSection settings per curve and pattern (mux div, length)
     Version54 = 54,
 
+    // added SdRandomOptions
+    Version55 = 55,
+
 
     // automatically derive latest version
     Last,

@@ -190,6 +190,7 @@ void PlayState::createSnapshot() {
     }
 
     cancelPatternRequests();
+    _snapshot.backupTracks = 0;
 
     // mux section follows the pattern of its pattern track
     _project.muxSection().copyPattern(trackState(MuxSection::PatternTrackIndex).pattern(), SnapshotPatternIndex);
@@ -240,6 +241,34 @@ void PlayState::commitSnapshot(int targetPattern) {
     _snapshot.active = false;
 }
 
+bool PlayState::createBackup(uint8_t tracks) {
+    if (_snapshot.active) {
+        return false;
+    }
+    for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
+        if (tracks & (1 << trackIndex)) {
+            int trackPatternIndex = trackState(trackIndex).pattern();
+            _snapshot.lastTrackPatternIndex[trackIndex] = trackPatternIndex;
+            _project.track(trackIndex).copyPattern(trackPatternIndex, SnapshotPatternIndex);
+            _project.velMod().copyPattern(trackIndex, trackPatternIndex, SnapshotPatternIndex);
+        }
+    }
+    _snapshot.backupTracks = tracks;
+    return true;
+}
+
+void PlayState::restoreBackup() {
+    uint8_t tracks = backupTracks();
+    for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
+        if (tracks & (1 << trackIndex)) {
+            int trackPatternIndex = _snapshot.lastTrackPatternIndex[trackIndex];
+            _project.track(trackIndex).copyPattern(SnapshotPatternIndex, trackPatternIndex);
+            _project.velMod().copyPattern(trackIndex, SnapshotPatternIndex, trackPatternIndex);
+        }
+    }
+    _snapshot.backupTracks = 0;
+}
+
 void PlayState::cancelMuteRequests() {
     for (int track = 0; track < CONFIG_TRACK_COUNT; ++track) {
         auto &trackState = _trackStates[track];
@@ -285,6 +314,7 @@ void PlayState::clear() {
     _hasLatchedRequests = false;
 
     _snapshot.active = false;
+    _snapshot.backupTracks = 0;
 }
 
 void PlayState::write(VersionedSerializedWriter &writer) const {

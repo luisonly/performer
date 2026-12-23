@@ -25,6 +25,7 @@
 #include "ProjectPage.h"
 #include "QuickEditPage.h"
 #include "RoutingPage.h"
+#include "SdRandomOptionsPage.h"
 #include "SdRandomPage.h"
 #include "SongPage.h"
 #include "StartupPage.h"
@@ -69,6 +70,7 @@ struct Pages {
     MuxSequenceEditPage muxFreeze;
     MuxMidiPage muxMidi;
     SdRandomPage sdRandom;
+    SdRandomOptionsPage sdRandomOptions;
     PatternPage pattern;
     PerformerPage performer;
     SongPage song;
@@ -121,6 +123,7 @@ struct Pages {
         muxFreeze(manager, context, MuxSequenceEditPage::Kind::Freeze),
         muxMidi(manager, context),
         sdRandom(manager, context),
+        sdRandomOptions(manager, context),
         pattern(manager, context),
         performer(manager, context),
         song(manager, context),

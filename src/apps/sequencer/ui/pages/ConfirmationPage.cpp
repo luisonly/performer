@@ -2,6 +2,8 @@
 
 #include "ui/painters/WindowPainter.h"
 
+#include "core/utils/StringBuilder.h"
+
 enum class Function {
     No  = 3,
     Yes = 4,
@@ -35,7 +37,25 @@ void ConfirmationPage::draw(Canvas &canvas) {
     canvas.setBlendMode(BlendMode::Set);
     canvas.setColor(Color::Bright);
 
-    canvas.drawTextCentered(0, 32 - 4, Width, 8, _text);
+    // one centered line per line of the text
+    int lines = 1;
+    for (const char *c = _text; *c; ++c) {
+        lines += *c == '\n' ? 1 : 0;
+    }
+    int y = 32 - lines * 4;
+    for (const char *line = _text; ; ) {
+        FixedStringBuilder<64> str;
+        const char *end = line;
+        while (*end && *end != '\n') {
+            str("%c", *end++);
+        }
+        canvas.drawTextCentered(0, y, Width, 8, str);
+        y += 8;
+        if (!*end) {
+            break;
+        }
+        line = end + 1;
+    }
 }
 
 void ConfirmationPage::updateLeds(Leds &leds) {

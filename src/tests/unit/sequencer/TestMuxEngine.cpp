@@ -2965,6 +2965,38 @@ UNIT_TEST("MuxEngine") {
         expectTrue(curveChanged(4, curve5Before));
         expectFalse(curveChanged(5, curve6Before));
 
+        // F4 REVERT: everything back
+        pressKey(h, Key::F3);
+        expectFalse(noteChanged());
+        expectFalse(velChanged());
+        expectFalse(curveChanged(4, curve5Before));
+
+        // F3 OPTIONS: track 3, second row (gate density) + 1, back
+        pressKey(h, Key::F2);
+        expectTrue(h.app->ui.topPage() == &pages.sdRandomOptions);
+        pressKey(h, Key::Track2);
+        h.simulator->rotateEncoder(1);
+        h.simulator->wait(5);
+        encoderButton(h, true);
+        encoderButton(h, false);
+        h.simulator->rotateEncoder(1);
+        h.simulator->wait(5);
+        expectEqual(int(project.sdRandomOptions().noteTrack(2).density), 51);
+        expectEqual(int(project.sdRandomOptions().noteTrack(0).density), 50);
+        // the shape lists draw without trouble, from the first to the last row
+        for (int f : { Key::F1, Key::F2 }) {
+            pressKey(h, f);
+            for (int i = 0; i < 45; ++i) { h.simulator->rotateEncoder(1); h.simulator->wait(5); }
+        }
+        pressKey(h, Key::F4);
+        expectTrue(h.app->ui.topPage() == &pages.sdRandom);
+
+        // choosing another page from the options leaves both
+        pressKey(h, Key::F2);
+        expectTrue(h.app->ui.topPage() == &pages.sdRandomOptions);
+        showPage(h, PageKeyMap::Project);
+        expectTrue(h.app->ui.topPage() == &pages.project);
+
         // the note step page keeps page + S7 (undo)
         project.setSelectedTrackIndex(0);
         showPage(h, PageKeyMap::SequenceEdit);
