@@ -3487,6 +3487,160 @@ UNIT_TEST("MuxEngine") {
         }
     }
 
+    // ---- VEL / MOD Smooth (doc/VEL_MOD_FLAT_SMOOTH_SPEC.md, 2)
+
+    // flat steps, value(step), on both curves of track 1; VEL out on channel 2, MOD on channel 3
+    auto smoothSetup = [&] (Harness &h, int smooth, std::function<int(int)> value, int pattern = 0) {
+        for (int kind = 0; kind < 2; ++kind) {
+            auto &sequence = h.project().velMod().sequence(0, pattern, VM::Kind(kind));
+            for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
+                sequence[i].setShape(VM::Flat);
+                sequence[i].setMaxValue(value(i));
+            }
+            h.project().velMod().settings(0, pattern, VM::Kind(kind)).setSmooth(smooth);
+        }
+        noteOutput(h, 0, 2, velTrack(0));
+        modOutput(h, 1, 3, 0);
+        h.simulator->wait(30);
+        h.midi.events.clear();
+    };
+    // largest step between two CCs in a tick range
+    auto largestStep = [] (const std::vector<MidiRecorder::Event> &cc, uint32_t from, uint32_t to) {
+        int largest = 0;
+        for (size_t i = 1; i < cc.size(); ++i) {
+            if (cc[i].tick >= from && cc[i].tick < to) {
+                largest = std::max(largest, std::abs(int(cc[i].message.controlValue()) - int(cc[i - 1].message.controlValue())));
+            }
+        }
+        return largest;
+    };
+
+    CASE("vel/mod smooth 0: flat steps jump, one CC per change, velocities are the step values") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        smoothSetup(h, 0, [] (int i) { return i % 2 ? 120 : 10; });
+        h.run(Sixteenth * 8 - 1, [] (uint32_t) {});
+        auto cc = ccEvents(h, 3);
+        expectEqual(cc.size(), size_t(8));
+        for (size_t i = 0; i < cc.size(); ++i) expectEqual(int(cc[i].message.controlValue()), i % 2 ? 120 : 10);
+        auto v = noteOnVelocities(h, 2);
+        expectEqual(v.size(), size_t(8));
+        for (size_t i = 0; i < v.size(); ++i) expectEqual(v[i], i % 2 ? 120 : 10);
+    }
+
+    CASE("vel/mod smooth: MOD glides in small steps, settles at the flat value, at most one CC per 5 ms; VEL follows") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        // steps 0-3 at 10, 4-15 at 110; 20 %: time constant 80 ms, a sixteenth is 125 ms
+        smoothSetup(h, 20, [] (int i) { return i < 4 ? 10 : 110; });
+        h.run(Sixteenth * 12 - 1, [] (uint32_t) {});
+        auto cc = ccEvents(h, 3);
+        expectTrue(cc.size() > 25);
+        expectTrue(cc.size() <= 1500 / 5 + 2);
+        expectEqual(int(cc.front().message.controlValue()), 10);
+        expectEqual(int(cc.back().message.controlValue()), 110);
+        expectTrue(largestStep(cc, 0, 10000) <= 12);
+        uint32_t half = 0;
+        for (size_t i = 1; i < cc.size(); ++i) {
+            expectTrue(cc[i].tick >= 192);
+            expectTrue(cc[i].message.controlValue() > cc[i - 1].message.controlValue());
+            expectTrue(cc[i].tick - cc[i - 1].tick >= 1);
+            if (!half && cc[i].message.controlValue() >= 73) half = cc[i].tick;
+        }
+        // 63 % after one time constant: 80 ms = 31 ticks
+        expectTrue(half >= 192 + 27 && half <= 192 + 37);
+
+        // the note on step 4 is still at the old value, the next ones follow the glide
+        auto v = noteOnVelocities(h, 2);
+        expectEqual(v.size(), size_t(12));
+        for (int i = 0; i < 4; ++i) expectEqual(v[i], 10);
+        expectTrue(v[4] <= 14);
+        expectTrue(v[5] > 75 && v[5] < 105);
+        expectTrue(v[6] > v[5]);
+        expectEqual(v[11], 110);
+    }
+
+    CASE("vel/mod smooth: freeze glides on to the held value, a loop of 2 glides between the looped values") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        smoothSetup(h, 30, [] (int i) { return i < 4 ? 10 : i == 4 ? 110 : 20; });
+        // frozen on step 4 just after it started
+        h.run(Sixteenth * 16, [&] (uint32_t tick) {
+            if (tick == 200) h.engine().muxEngine().setStutter(1);
+        });
+        h.engine().muxEngine().setStutter(0);
+        auto cc = ccEvents(h, 3);
+        expectTrue(cc.size() > 20);
+        expectTrue(largestStep(cc, 0, 10000) <= 8);
+        // still far away when the hold starts, there at the end
+        int atHold = 0;
+        for (const auto &e : cc) if (e.tick < 240) atHold = e.message.controlValue();
+        expectTrue(atHold < 90);
+        expectTrue(cc.back().message.controlValue() >= 109);
+
+        // loop of steps 4 and 5
+        smoothSetup(h, 30, [] (int i) { return i < 4 ? 10 : i == 4 ? 110 : 20; });
+        h.run(Sixteenth * 16, [&] (uint32_t tick) {
+            if (tick == 250) h.engine().muxEngine().setStutter(2);
+        });
+        h.engine().muxEngine().setStutter(0);
+        cc = ccEvents(h, 3);
+        expectTrue(largestStep(cc, 0, 10000) <= 8);
+        int turns = 0, direction = 0;
+        for (size_t i = 1; i < cc.size(); ++i) {
+            if (cc[i].tick < 288) continue;
+            int d = cc[i].message.controlValue() > cc[i - 1].message.controlValue() ? 1 : -1;
+            if (direction && d != direction) ++turns;
+            direction = d;
+        }
+        expectTrue(turns >= 6);
+    }
+
+    CASE("vel/mod smooth: no jump on a pattern change or mux reset; stop holds the CC, start begins at step 1's value") {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks(0);
+        h.setupNoteTracks(1);
+        smoothSetup(h, 30, [] (int) { return 120; }, 1);
+        smoothSetup(h, 30, [] (int) { return 10; }, 0);
+        h.run(Sixteenth * 10, [&] (uint32_t tick) {
+            if (tick == 100) h.project().playState().selectPattern(1);
+        });
+        auto cc = ccEvents(h, 3);
+        expectTrue(cc.size() > 20);
+        expectEqual(int(cc.front().message.controlValue()), 10);
+        expectTrue(cc.back().message.controlValue() > 80);
+        expectTrue(largestStep(cc, 0, 10000) <= 8);
+        h.project().playState().selectPattern(0);
+
+        // mux reset measure: back to step 1 (10) while gliding to 120
+        h.project().muxSection().setResetMeasure(1);
+        smoothSetup(h, 30, [] (int i) { return i < 8 ? 10 : 120; });
+        h.run(768 + 200, [] (uint32_t) {});
+        cc = ccEvents(h, 3);
+        expectTrue(largestStep(cc, 0, 10000) <= 8);
+        expectTrue(largestStep(cc, 768, 10000) > 0);
+        h.project().muxSection().setResetMeasure(0);
+
+        // stop in the middle of a glide: no further CC; the next start sends step 1's value first, no glide to it
+        smoothSetup(h, 60, [] (int i) { return i < 4 ? 10 : 120; });
+        h.run(260, [] (uint32_t) {});
+        cc = ccEvents(h, 3);
+        int stoppedAt = cc.back().message.controlValue();
+        expectTrue(stoppedAt > 12 && stoppedAt < 100);
+        h.midi.events.clear();
+        h.simulator->wait(500);
+        expectEqual(ccEvents(h, 3).size(), size_t(0));
+        h.run(180, [] (uint32_t) {});
+        cc = ccEvents(h, 3);
+        expectEqual(cc.size(), size_t(1));
+        expectEqual(int(cc[0].message.controlValue()), 10);
+        for (int v : noteOnVelocities(h, 2)) expectEqual(v, 10);
+    }
+
     CASE("vel/mod playhead: a pattern change keeps the position, wrapped to the new length") {
         Harness &h = harness();
         velModSetup(h, 1, 16, 1, 16);

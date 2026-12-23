@@ -186,6 +186,10 @@ void Engine::update() {
         trackEngine->update(dt);
     }
 
+    // stopped: the smoothed VEL / MOD values stay where they are
+    if (_state.running()) {
+        _midiOutputEngine.updateVelMod(dt);
+    }
     _midiOutputEngine.update();
 
     updateTrackOutputs();

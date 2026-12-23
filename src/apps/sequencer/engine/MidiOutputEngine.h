@@ -28,6 +28,8 @@ public:
     void sendCv(int trackIndex, float cv);
     // current VEL / MOD values of a note track (tracks 1-4), from its engine every tick
     void sendVelMod(int trackIndex, int velocity, int mod);
+    // glides the smoothed VEL / MOD values towards the curves (only called while the transport runs)
+    void updateVelMod(float dt);
     void sendProgramChange(int channel, int programNumber);
 
     // Malekko integration
@@ -80,6 +82,10 @@ private:
 
     void resetOutput(int outputIndex);
 
+    int smoothedVelMod(int trackIndex, VelModSection::Kind kind) const;
+    int velModSmooth(int trackIndex, VelModSection::Kind kind) const;
+    void sendModControl(int trackIndex);
+
     void sendMidi(MidiPort port, const MidiMessage &message);
 
     Engine &_engine;
@@ -88,6 +94,12 @@ private:
     std::array<OutputState, CONFIG_MIDI_OUTPUT_COUNT> _outputStates;
     uint32_t _lastSendCCTicks = 0;
     uint32_t _lastSendModTicks = 0;
-    // last VEL value of each note track 1-4 (latched into an output at note on)
-    std::array<int8_t, VelModSection::TrackCount> _velModVelocity;
+
+    // VEL / MOD of note tracks 1-4: the curves' values and what is played, which glides towards them with Smooth on
+    // (doc/VEL_MOD_FLAT_SMOOTH_SPEC.md, 2). VEL is latched into an output at note on.
+    // float: with 16 bits a slow glide would stop short of its target
+    float _velModSmoothed[VelModSection::TrackCount][int(VelModSection::Kind::Last)];
+    uint8_t _velModTarget[VelModSection::TrackCount][int(VelModSection::Kind::Last)];
+    // tracks (bits) whose next values are taken without a glide: after a transport start
+    uint8_t _velModJump = 0xff;
 };

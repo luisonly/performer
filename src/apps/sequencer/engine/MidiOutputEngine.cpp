@@ -1,11 +1,14 @@
 #include "MidiOutputEngine.h"
 #include "Engine.h"
+#include "Slide.h"
 
 #include "model/Model.h"
 #include "model/MidiOutput.h"
 #include "model/Project.h"
 
 #include "core/midi/MidiMessage.h"
+
+#include <cmath>
 
 // velocity of notes on an output whose VEL Track source is not a note track
 static constexpr int NoVelModVelocity = 100;
@@ -15,10 +18,18 @@ MidiOutputEngine::MidiOutputEngine(Engine &engine, Model &model):
     _project(model.project()),
     _midiOutput(model.project().midiOutput())
 {
-    _velModVelocity.fill(VelModSection::levelToValue(VelModSection::Kind::Vel, VelModSection::defaultLevel(VelModSection::Kind::Vel)));
+    for (int trackIndex = 0; trackIndex < VelModSection::TrackCount; ++trackIndex) {
+        for (int i = 0; i < int(VelModSection::Kind::Last); ++i) {
+            auto kind = VelModSection::Kind(i);
+            _velModTarget[trackIndex][i] = VelModSection::levelToValue(kind, VelModSection::defaultLevel(kind));
+            _velModSmoothed[trackIndex][i] = _velModTarget[trackIndex][i];
+        }
+    }
 }
 
 void MidiOutputEngine::reset() {
+    // transport start: the curves start at their own value, no glide from where they were
+    _velModJump = 0xff;
     for (int outputIndex = 0; outputIndex < CONFIG_MIDI_OUTPUT_COUNT; ++outputIndex) {
         resetOutput(outputIndex);
     }
@@ -142,7 +153,7 @@ void MidiOutputEngine::sendGate(int trackIndex, bool gate) {
             int velTrack = output.velTrack();
             if (gate && velTrack >= 0) {
                 bool isNoteTrack = _project.track(velTrack).trackMode() == Track::TrackMode::Note;
-                outputState.velocity = isNoteTrack ? _velModVelocity[velTrack] : NoVelModVelocity;
+                outputState.velocity = isNoteTrack ? smoothedVelMod(velTrack, VelModSection::Kind::Vel) : NoVelModVelocity;
             }
         }
     }
@@ -152,7 +163,49 @@ void MidiOutputEngine::sendVelMod(int trackIndex, int velocity, int mod) {
     if (!VelModSection::hasTrack(trackIndex)) {
         return;
     }
-    _velModVelocity[trackIndex] = clamp(velocity, 1, 127);
+
+    const int values[] = { clamp(velocity, 1, 127), clamp(mod, 0, 127) };
+    bool jump = _velModJump & (1 << trackIndex);
+    _velModJump &= ~(1 << trackIndex);
+
+    for (int i = 0; i < int(VelModSection::Kind::Last); ++i) {
+        _velModTarget[trackIndex][i] = values[i];
+        if (jump || velModSmooth(trackIndex, VelModSection::Kind(i)) == 0) {
+            _velModSmoothed[trackIndex][i] = values[i];
+        }
+    }
+
+    sendModControl(trackIndex);
+}
+
+void MidiOutputEngine::updateVelMod(float dt) {
+    for (int trackIndex = 0; trackIndex < VelModSection::TrackCount; ++trackIndex) {
+        // no values from the curves yet, or not a note track (it has no curves)
+        if ((_velModJump & (1 << trackIndex)) || _project.track(trackIndex).trackMode() != Track::TrackMode::Note) {
+            continue;
+        }
+        for (int i = 0; i < int(VelModSection::Kind::Last); ++i) {
+            int smooth = velModSmooth(trackIndex, VelModSection::Kind(i));
+            float target = _velModTarget[trackIndex][i];
+            float &smoothed = _velModSmoothed[trackIndex][i];
+            if (smooth > 0 && smoothed != target) {
+                smoothed = Slide::applySlide(smoothed, target, smooth, dt);
+            }
+        }
+        sendModControl(trackIndex);
+    }
+}
+
+int MidiOutputEngine::smoothedVelMod(int trackIndex, VelModSection::Kind kind) const {
+    return clamp(int(_velModSmoothed[trackIndex][int(kind)] + 0.5f), VelModSection::lowestValue(kind), 127);
+}
+
+int MidiOutputEngine::velModSmooth(int trackIndex, VelModSection::Kind kind) const {
+    return _project.velMod().settings(trackIndex, _project.playState().trackState(trackIndex).pattern(), kind).smooth();
+}
+
+void MidiOutputEngine::sendModControl(int trackIndex) {
+    int mod = smoothedVelMod(trackIndex, VelModSection::Kind::Mod);
 
     for (int outputIndex = 0; outputIndex < CONFIG_MIDI_OUTPUT_COUNT; ++outputIndex) {
         const auto &output = _midiOutput.output(outputIndex);
