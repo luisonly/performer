@@ -820,8 +820,7 @@ UNIT_TEST("MuxSection") {
         expectEqual(step.minLevel(), 5);
         // the five shapes evaluate as named (by the curve functions, not the Curve::Type names)
         auto at = [] (int shape, float x) { return Curve::eval(VM::shapeCurve(shape), x); };
-        expectEqual(at(VM::Square, 0.25f), 1.f);
-        expectEqual(at(VM::Square, 0.75f), 0.f);
+        for (float x : { 0.f, 0.25f, 0.5f, 0.75f, 1.f }) expectEqual(at(VM::Flat, x), 1.f);
         expectEqual(at(VM::SawDown, 0.25f), 0.75f);
         expectEqual(at(VM::SawUp, 0.25f), 0.25f);
         expectEqual(at(VM::DoubleSaw, 0.25f), 0.5f);
@@ -853,24 +852,55 @@ UNIT_TEST("MuxSection") {
         expectEqual(*vel.begin(), 1);
         expectEqual(mod.size(), size_t(128)); // 0 ... 127, every value
         VM::Step low;
-        low.setShape(VM::Square);
+        low.setShape(VM::Flat);
         low.setMinLevel(0);
         low.setMaxValue(0);
         expectEqual(VM::midiValue(VM::Kind::Vel, low, 0.3f), 1);
+    }
+
+    CASE("vel/mod: a flat step holds its max value for the whole step, min is ignored") {
+        using VM = VelModSection;
+        for (int kind = 0; kind < 2; ++kind) {
+            for (int value : { 0, 1, 2, 63, 64, 101, 126, 127 }) {
+                for (int minLevel : { 0, 20, 63 }) {
+                    VM::Step step;
+                    step.setShape(VM::Flat);
+                    step.setMinLevel(minLevel);
+                    step.setMaxValue(value);
+                    for (int i = 0; i <= 100; ++i) {
+                        expectEqual(VM::midiValue(VM::Kind(kind), step, i / 100.f), std::max(value, VM::lowestValue(VM::Kind(kind))));
+                    }
+                }
+            }
+        }
+        // a step saved as Square by versions 53-57 (shape 0, min level 20, max 100): Flat, same values
+        VM::Step saved;
+        saved.setRaw((0 << 13) | (20 << 7) | 100);
+        expectEqual(saved.shape(), int(VM::Flat));
+        expectEqual(saved.minLevel(), 20);
+        expectEqual(saved.maxValue(), 100);
+        expectTrue(std::string(VM::shapeName(saved.shape())) == "FLAT");
     }
 
     CASE("vel/mod: steps before version 53 convert to the nearest of the five shapes") {
         using VM = VelModSection;
         // position of the 16 old shapes in the curve function table
         const int oldCurves[16] = { 0, 1, 4, 5, 10, 11, 16, 17, 22, 23, 28, 30, 2, 3, 31, 32 };
-        // shapes that sound exactly as before: low, high, ramps, triangle, steps
-        const std::set<int> exact = { 0, 1, 2, 3, 10, 12, 13 };
+        // shapes that sound exactly as before: low, high, ramps, triangle
+        const std::set<int> exact = { 0, 1, 2, 3, 10 };
         for (int kind = 0; kind < 2; ++kind) {
             for (int shape = 0; shape < 16; ++shape) {
                 int minLevel = 10, maxLevel = 55;
                 auto step = VM::convertStep(VM::Kind(kind), (shape << 12) | (minLevel << 6) | maxLevel);
                 float min = VM::levelToValue(VM::Kind(kind), minLevel);
                 float max = VM::levelToValue(VM::Kind(kind), maxLevel);
+                if (shape == 12 || shape == 13) {
+                    // step up / step down: flat at the max value
+                    expectEqual(step.shape(), int(VM::Flat));
+                    expectEqual(VM::midiValue(VM::Kind(kind), step, 0.1f), int(max));
+                    expectEqual(VM::midiValue(VM::Kind(kind), step, 0.9f), int(max));
+                    continue;
+                }
                 float worst = 0.f;
                 for (int i = 0; i < 32; ++i) {
                     float x = (i + 0.5f) / 32;
@@ -1083,7 +1113,7 @@ UNIT_TEST("MuxSection") {
         }
         expectTrue(int(shapes.size()) == VM::ShapeCount);
         // MOD untouched
-        for (const auto &step : mod) { expectEqual(step.shape(), int(VM::Square)); expectEqual(step.maxValue(), 0); }
+        for (const auto &step : mod) { expectEqual(step.shape(), int(VM::Flat)); expectEqual(step.maxValue(), 0); }
 
         // random max on steps 3 and 7 only
         project.velMod().clear();
@@ -1098,7 +1128,7 @@ UNIT_TEST("MuxSection") {
             for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
                 if (i != 3 && i != 7) expectEqual(mod[i].maxValue(), 0);
                 expectEqual(mod[i].minLevel(), 0);
-                expectEqual(mod[i].shape(), int(VM::Square));
+                expectEqual(mod[i].shape(), int(VM::Flat));
             }
             expectTrue(mod[3].maxValue() != 0 || mod[7].maxValue() != 0);
         }

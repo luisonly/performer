@@ -5,47 +5,47 @@
 // Positions in Curve's function table (what Curve::eval and the Curve track's shape icons use). The Curve::Type
 // names do not follow that table (e.g. Curve::RampUp evaluates the step up shape), so the positions are listed.
 static const Curve::Type shapeCurves[VelModSection::ShapeCount] = {
-    Curve::Type(3),     // square (step down)
+    Curve::Type(1),     // flat (high)
     Curve::Type(5),     // saw down (ramp down)
     Curve::Type(4),     // saw up (ramp up)
     Curve::Type(8),     // double saw (double ramp up half)
     Curve::Type(28),    // triangle
 };
 
-static const char *shapeNames[VelModSection::ShapeCount] = { "SQUARE", "SAW DOWN", "SAW UP", "DOUBLE SAW", "TRIANGLE" };
+static const char *shapeNames[VelModSection::ShapeCount] = { "FLAT", "SAW DOWN", "SAW UP", "DOUBLE SAW", "TRIANGLE" };
 
 // the 16 shapes before Version53: nearest of the five, with min and max swapped where the shape is upside down
-enum class Flat : uint8_t { No, Min, Max };
+enum class Level : uint8_t { MinMax, Min, Max };
 static const struct {
     uint8_t shape;
     bool swap;
-    Flat flat;
+    Level level;
 } oldShapes[16] = {
-    { VelModSection::Square,    false,  Flat::Min },    // low
-    { VelModSection::Square,    false,  Flat::Max },    // high
-    { VelModSection::SawUp,     false,  Flat::No },     // ramp up
-    { VelModSection::SawDown,   false,  Flat::No },     // ramp down
-    { VelModSection::SawUp,     false,  Flat::No },     // exp up
-    { VelModSection::SawDown,   false,  Flat::No },     // exp down
-    { VelModSection::SawUp,     false,  Flat::No },     // log up
-    { VelModSection::SawDown,   false,  Flat::No },     // log down
-    { VelModSection::SawUp,     false,  Flat::No },     // smooth up
-    { VelModSection::SawDown,   false,  Flat::No },     // smooth down
-    { VelModSection::Triangle,  false,  Flat::No },     // triangle
-    { VelModSection::Triangle,  false,  Flat::No },     // bell
-    { VelModSection::Square,    true,   Flat::No },     // step up
-    { VelModSection::Square,    false,  Flat::No },     // step down
-    { VelModSection::Triangle,  true,   Flat::No },     // rev bell
-    { VelModSection::DoubleSaw, true,   Flat::No },     // exp down 2x
+    { VelModSection::Flat,      false,  Level::Min },     // low
+    { VelModSection::Flat,      false,  Level::Max },     // high
+    { VelModSection::SawUp,     false,  Level::MinMax },  // ramp up
+    { VelModSection::SawDown,   false,  Level::MinMax },  // ramp down
+    { VelModSection::SawUp,     false,  Level::MinMax },  // exp up
+    { VelModSection::SawDown,   false,  Level::MinMax },  // exp down
+    { VelModSection::SawUp,     false,  Level::MinMax },  // log up
+    { VelModSection::SawDown,   false,  Level::MinMax },  // log down
+    { VelModSection::SawUp,     false,  Level::MinMax },  // smooth up
+    { VelModSection::SawDown,   false,  Level::MinMax },  // smooth down
+    { VelModSection::Triangle,  false,  Level::MinMax },  // triangle
+    { VelModSection::Triangle,  false,  Level::MinMax },  // bell
+    { VelModSection::Flat,      false,  Level::MinMax },  // step up (plays its max for the whole step)
+    { VelModSection::Flat,      false,  Level::MinMax },  // step down (the same)
+    { VelModSection::Triangle,  true,   Level::MinMax },  // rev bell
+    { VelModSection::DoubleSaw, true,   Level::MinMax },  // exp down 2x
 };
 
 VelModSection::Step VelModSection::convertStep(Kind kind, uint16_t raw) {
     const auto &old = oldShapes[raw >> 12];
     int min = (raw >> 6) & 0x3f;
     int max = raw & 0x3f;
-    if (old.flat == Flat::Min) {
+    if (old.level == Level::Min) {
         max = min;
-    } else if (old.flat == Flat::Max) {
+    } else if (old.level == Level::Max) {
         min = max;
     } else if (old.swap) {
         std::swap(min, max);

@@ -332,6 +332,22 @@ UNIT_TEST("SdRandom") {
         expectTrue(velShapes == std::set<int>({ VelModSection::SawUp, VelModSection::Triangle }));
         expectTrue(curveShapes == std::set<int>({ 3, 38 }));
 
+        // only flat enabled: only flat steps
+        for (int shape = 0; shape < VelModSection::ShapeCount; ++shape) o.setVelModShape(shape, shape == VelModSection::Flat);
+        SdRandom::randomize(project, 0x07, 5, o);
+        for (int track = 0; track < 3; ++track) {
+            for (int kind = 0; kind < 2; ++kind) {
+                int length = project.velMod().settings(track, 0, VelModSection::Kind(kind)).length();
+                for (int i = 0; i < length; ++i) {
+                    expectEqual(project.velMod().sequence(track, 0, VelModSection::Kind(kind))[i].shape(), int(VelModSection::Flat));
+                }
+            }
+        }
+        for (int shape = 0; shape < VelModSection::ShapeCount; ++shape) {
+            o.setVelModShape(shape, shape == VelModSection::SawUp || shape == VelModSection::Triangle);
+        }
+        SdRandom::randomize(project, 0x01, 6, o);
+
         // no shape enabled: shapes stay, min / max still change
         for (int shape = 0; shape < VelModSection::ShapeCount; ++shape) o.setVelModShape(shape, false);
         expectFalse(o.anyVelModShape());

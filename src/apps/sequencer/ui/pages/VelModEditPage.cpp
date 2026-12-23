@@ -369,7 +369,12 @@ void VelModEditPage::drawDetail(Canvas &canvas, const VelModSection::Step &step)
         // the shape over the whole range
         float lastY = -1.f;
         drawCurve(canvas, 64 + 32 + 8, 16 + 6, 40, 20, lastY, Curve::function(VelModSection::shapeCurve(step.shape())), 0.f, 1.f);
-        str("%d-%d", min, max);
+        // flat: only the max value is played
+        if (step.shape() == VelModSection::Flat) {
+            str("%d", max);
+        } else {
+            str("%d-%d", min, max);
+        }
         canvas.drawTextCentered(64 + 32 + 48, 16, 48, 32, str);
         break;
     }

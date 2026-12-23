@@ -1304,7 +1304,7 @@ UNIT_TEST("MuxEngine") {
         expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Mod).muxDiv(), 1);
         expectEqual(view(h), 1);
 
-        // MOD page, F1 (SHAPE): shape of step 1 from square (0) to saw down (1)
+        // MOD page, F1 (SHAPE): shape of step 1 from flat (0) to saw down (1)
         pressKey(h, Key::Track0);
         expectEqual(view(h), 2);
         pressKey(h, Key::F0);
@@ -1313,7 +1313,7 @@ UNIT_TEST("MuxEngine") {
         h.simulator->wait(5);
         button(h, Key::Step0, false);
         expectEqual(mod[0].shape(), int(VelModSection::SawDown));
-        expectEqual(vel[0].shape(), int(VelModSection::Square));
+        expectEqual(vel[0].shape(), int(VelModSection::Flat));
 
         pressKey(h, Key::Track0);
         expectEqual(view(h), 0);
@@ -1585,7 +1585,7 @@ UNIT_TEST("MuxEngine") {
         h.setupNoteTracks();
         auto &vel = h.project().velMod().sequence(0, 0, VM::Kind::Vel);
         for (int i = 0; i < 16; ++i) {
-            vel[i].setShape(VM::Square);
+            vel[i].setShape(VM::Flat);
             vel[i].setMinLevel((i * 63 + 7) / 15);
             vel[i].setMaxValue(VM::levelToValue(VM::Kind::Vel, (i * 63 + 7) / 15));
         }

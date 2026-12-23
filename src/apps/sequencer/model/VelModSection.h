@@ -43,7 +43,7 @@ public:
 
     // the five curve shapes VEL / MOD can use (stored in the steps)
     enum Shape {
-        Square,         // max for the first half, min for the second half
+        Flat,           // max for the whole step, min is not used (replaced Square, steps saved as Square load as Flat)
         SawDown,        // max -> min
         SawUp,          // min -> max
         DoubleSaw,      // min -> max twice
@@ -86,7 +86,7 @@ public:
 
         void clear(Kind kind) {
             int level = defaultLevel(kind);
-            _raw = (Square << 13) | (level << 7) | levelToValue(kind, level);
+            _raw = (Flat << 13) | (level << 7) | levelToValue(kind, level);
         }
 
         bool operator==(const Step &other) const { return _raw == other._raw; }
