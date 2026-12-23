@@ -155,6 +155,9 @@ enum ProjectVersion {
     // added Track::ClockSource::MuxExt, ClockSetup::ClockOutputSource::MuxExt, MuxMidiConfig ext mux in / ext freeze
     Version52 = 52,
 
+    // VelModSection steps: five shapes, 3 + 6 + 7 bits (shape, min level, max value)
+    Version53 = 53,
+
 
     // automatically derive latest version
     Last,

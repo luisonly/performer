@@ -67,7 +67,7 @@ VelModEditPage::VelModEditPage(PageManager &manager, PageContext &context) :
         switch (_layer) {
         case Layer::Shape:  return s[a].shape() == s[b].shape();
         case Layer::Min:    return s[a].minLevel() == s[b].minLevel();
-        case Layer::Max:    return s[a].maxLevel() == s[b].maxLevel();
+        case Layer::Max:    return s[a].maxValue() == s[b].maxValue();
         case Layer::Last:   break;
         }
         return false;
@@ -129,8 +129,8 @@ void VelModEditPage::draw(Canvas &canvas) {
         int stepIndex = stepOffset + i;
         const auto &step = steps[stepIndex];
         int x = i * stepWidth;
-        float min = VelModSection::levelToValue(_kind, step.minLevel()) / 127.f;
-        float max = VelModSection::levelToValue(_kind, step.maxLevel()) / 127.f;
+        float min = VelModSection::minValue(_kind, step) / 127.f;
+        float max = VelModSection::maxValue(_kind, step) / 127.f;
 
         canvas.setBlendMode(BlendMode::Set);
         if (stepIndex > noteSequence.firstStep() && stepIndex <= noteSequence.lastStep()) {
@@ -254,8 +254,11 @@ void VelModEditPage::encoder(EncoderEvent &event) {
 
     bool shift = globalKeyState()[Key::Shift];
     bool bothLevels = globalKeyState()[MatrixMap::fromFunction(int(_layer))];
-    // levels: 1 level (2 MIDI values) per detent, shift or pressed encoder: 8 levels
-    int levelOffset = event.value() * ((shift || event.pressed()) ? 8 : 1);
+    // min: 1 level (2 MIDI values) per detent, max: 1 MIDI value; shift or pressed encoder: 8 levels / 16 values
+    bool coarse = shift || event.pressed();
+    int levelOffset = event.value() * (coarse ? 8 : 1);
+    int valueOffset = event.value() * (coarse ? 16 : 1);
+    int lowest = VelModSection::lowestValue(_kind);
 
     auto &steps = sequence();
     for (int stepIndex = 0; stepIndex < CONFIG_STEP_COUNT; ++stepIndex) {
@@ -270,16 +273,22 @@ void VelModEditPage::encoder(EncoderEvent &event) {
         case Layer::Min:
         case Layer::Max:
             if (bothLevels) {
-                // holding the function key: move min and max together, keeping their distance
-                int offset = clamp(levelOffset,
-                                   -std::min(step.minLevel(), step.maxLevel()),
-                                   VelModSection::LevelCount - 1 - std::max(step.minLevel(), step.maxLevel()));
-                step.setMinLevel(step.minLevel() + offset);
-                step.setMaxLevel(step.maxLevel() + offset);
+                // holding the function key: move min and max together by min levels, keeping their distance
+                int min = VelModSection::minValue(_kind, step);
+                int max = VelModSection::maxValue(_kind, step);
+                int level = clamp(step.minLevel() + levelOffset, 0, VelModSection::LevelCount - 1);
+                int offset = VelModSection::levelToValue(_kind, level) - min;
+                // stop at the end of the range
+                while (offset != 0 && (max + offset < lowest || max + offset > 127)) {
+                    level += offset > 0 ? -1 : 1;
+                    offset = VelModSection::levelToValue(_kind, level) - min;
+                }
+                step.setMinLevel(level);
+                step.setMaxValue(max + offset);
             } else if (_layer == Layer::Min) {
                 step.setMinLevel(step.minLevel() + levelOffset);
             } else {
-                step.setMaxLevel(step.maxLevel() + levelOffset);
+                step.setMaxValue(clamp(VelModSection::maxValue(_kind, step) + valueOffset, lowest, 127));
             }
             break;
         case Layer::Last:
@@ -307,8 +316,8 @@ void VelModEditPage::drawDetail(Canvas &canvas, const VelModSection::Step &step)
     canvas.drawTextCentered(64, 16, 32, 32, str);
 
     // real MIDI values, not levels
-    int min = VelModSection::levelToValue(_kind, step.minLevel());
-    int max = VelModSection::levelToValue(_kind, step.maxLevel());
+    int min = VelModSection::minValue(_kind, step);
+    int max = VelModSection::maxValue(_kind, step);
     str.reset();
     switch (_layer) {
     case Layer::Shape: {
@@ -394,7 +403,7 @@ void VelModEditPage::pasteSequence() {
 
 void VelModEditPage::generateSequence() {
     // the curve generators (Init Layer, Euclidean, Random) on the shown curve and function only; shapes only ever
-    // come from the 16 VEL / MOD shapes
+    // come from the five VEL / MOD shapes
     _manager.pages().generatorSelect.show([this] (bool success, Generator::Mode mode) {
         if (success) {
             const auto &noteSequence = _project.selectedNoteSequence();

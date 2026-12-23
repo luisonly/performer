@@ -102,7 +102,7 @@ typedef SequenceBuilderImpl<LogicSequence> LogicSequenceBuilder;
 typedef SequenceBuilderImpl<ArpSequence> ArpSequenceBuilder;
 
 // VEL / MOD curve of a note track (doc/NOTE_RANGE_RANDOM_VEL_MOD_SPEC.md part 2, step 5).
-// Layer: shape (one of the 16 VEL / MOD shapes, so generators only ever pick those), min or max level.
+// Layer: shape (one of the five VEL / MOD shapes, so generators only ever pick those), min level or max value.
 // VEL / MOD have no loop of their own (they play on the note track's): setLength is ignored and step indices are
 // absolute (0-63), like the step selection.
 class VelModSequenceBuilder : public SequenceBuilder {
@@ -133,9 +133,9 @@ public:
         auto &step = _edit[index];
         value = clamp(value, 0.f, 1.f);
         switch (_layer) {
-        case Layer::Shape:  step.setShape(int(std::round(value * (VelModSection::ShapeCount - 1)))); break;
+        case Layer::Shape:  step.setShape(int(value * VelModSection::ShapeCount)); break;   // every shape equally likely
         case Layer::Min:    step.setMinLevel(int(std::round(value * (VelModSection::LevelCount - 1)))); break;
-        case Layer::Max:    step.setMaxLevel(int(std::round(value * (VelModSection::LevelCount - 1)))); break;
+        case Layer::Max:    step.setMaxValue(int(std::round(lowest() + value * (127 - lowest())))); break;
         }
     }
 
@@ -159,21 +159,23 @@ public:
             switch (_layer) {
             case Layer::Shape:  step.setShape(def.shape()); break;
             case Layer::Min:    step.setMinLevel(def.minLevel()); break;
-            case Layer::Max:    step.setMaxLevel(def.maxLevel()); break;
+            case Layer::Max:    step.setMaxValue(def.maxValue()); break;
             }
         }
     }
 
 private:
+    int lowest() const { return VelModSection::lowestValue(_kind); }
+
     float normalized(const VelModSection::Sequence &sequence, int index) const {
         if (index < 0 || index >= CONFIG_STEP_COUNT) {
             return 0.f;
         }
         const auto &step = sequence[index];
         switch (_layer) {
-        case Layer::Shape:  return float(step.shape()) / (VelModSection::ShapeCount - 1);
+        case Layer::Shape:  return (step.shape() + 0.5f) / VelModSection::ShapeCount;
         case Layer::Min:    return float(step.minLevel()) / (VelModSection::LevelCount - 1);
-        case Layer::Max:    return float(step.maxLevel()) / (VelModSection::LevelCount - 1);
+        case Layer::Max:    return float(VelModSection::maxValue(_kind, step) - lowest()) / (127 - lowest());
         }
         return 0.f;
     }

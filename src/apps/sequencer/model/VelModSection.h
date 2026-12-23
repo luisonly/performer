@@ -6,6 +6,7 @@
 
 #include "core/math/Math.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -14,8 +15,10 @@
 //   track slots (and tracks 5-8) are unchanged.
 // - VEL sets the MIDI velocity of the track's notes (1-127), MOD sends a MIDI CC (0-127, CC number: midiCc()).
 //   They only go out over MIDI, never to CV.
-// - A step is 2 bytes: shape (4 bits, one of the 16 VEL/MOD shapes), min level (6 bits), max level (6 bits). The 64
-//   levels are spread over the whole value range; the curve between min and max is evaluated at full resolution.
+// - A step is 2 bytes (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 2): shape (3 bits, one of the five VEL/MOD shapes), min level
+//   (6 bits), max value (7 bits, exact MIDI value). The 64 min levels are spread over the whole value range; the curve
+//   between min and max is evaluated at full resolution. Min may be above max, the shape is then upside down (used by
+//   converted older projects).
 class VelModSection {
 public:
     //----------------------------------------
@@ -24,7 +27,7 @@ public:
 
     static constexpr int TrackCount = 4;
     static constexpr int SlotCount = CONFIG_PATTERN_COUNT + CONFIG_SNAPSHOT_COUNT;
-    static constexpr int ShapeCount = 16;
+    static constexpr int ShapeCount = 5;
     static constexpr int LevelCount = 64;
     static constexpr int DefaultMidiCc = 1;
 
@@ -38,9 +41,17 @@ public:
         return kind == Kind::Vel ? "VEL" : "MOD";
     }
 
-    // the 16 curve shapes VEL / MOD can use (indices into this list are stored in the steps)
+    // the five curve shapes VEL / MOD can use (stored in the steps)
+    enum Shape {
+        Square,         // max for the first half, min for the second half
+        SawDown,        // max -> min
+        SawUp,          // min -> max
+        DoubleSaw,      // min -> max twice
+        Triangle,       // min -> max -> min
+    };
+
     static Curve::Type shapeCurve(int shape);
-    static constexpr int HighShape = 1;
+    static const char *shapeName(int shape);
 
     // level 0-63 <-> value (VEL 1, 3 ... 127; MOD 0, 2 ... 125, 127)
     static int levelToValue(Kind kind, int level) {
@@ -51,6 +62,8 @@ public:
     static int valueToLevel(Kind kind, int value) {
         return kind == Kind::Vel ? clamp(value / 2, 0, LevelCount - 1) : clamp((value * 63 + 63) / 127, 0, LevelCount - 1);
     }
+    // lowest value of a kind (VEL never goes below 1)
+    static int lowestValue(Kind kind) { return kind == Kind::Vel ? 1 : 0; }
     // default: VEL flat 101 (level 50; 100 is not a level), MOD flat 0
     static int defaultLevel(Kind kind) {
         return kind == Kind::Vel ? 50 : 0;
@@ -58,21 +71,22 @@ public:
 
     class Step {
     public:
-        int shape() const { return _raw >> 12; }
-        void setShape(int shape) { _raw = (_raw & 0x0fff) | (clamp(shape, 0, ShapeCount - 1) << 12); }
+        int shape() const { return std::min(_raw >> 13, ShapeCount - 1); }
+        void setShape(int shape) { _raw = (_raw & 0x1fff) | (clamp(shape, 0, ShapeCount - 1) << 13); }
 
-        int minLevel() const { return (_raw >> 6) & 0x3f; }
-        void setMinLevel(int level) { _raw = (_raw & ~(0x3f << 6)) | (clamp(level, 0, LevelCount - 1) << 6); }
+        int minLevel() const { return (_raw >> 7) & 0x3f; }
+        void setMinLevel(int level) { _raw = (_raw & ~(0x3f << 7)) | (clamp(level, 0, LevelCount - 1) << 7); }
 
-        int maxLevel() const { return _raw & 0x3f; }
-        void setMaxLevel(int level) { _raw = (_raw & ~0x3f) | clamp(level, 0, LevelCount - 1); }
+        // MIDI value (VEL: 0 plays as 1)
+        int maxValue() const { return _raw & 0x7f; }
+        void setMaxValue(int value) { _raw = (_raw & ~0x7f) | clamp(value, 0, 127); }
 
         uint16_t raw() const { return _raw; }
         void setRaw(uint16_t raw) { _raw = raw; }
 
         void clear(Kind kind) {
             int level = defaultLevel(kind);
-            _raw = (HighShape << 12) | (level << 6) | level;
+            _raw = (Square << 13) | (level << 7) | levelToValue(kind, level);
         }
 
         bool operator==(const Step &other) const { return _raw == other._raw; }
@@ -83,6 +97,12 @@ public:
     };
 
     typedef std::array<Step, CONFIG_STEP_COUNT> Sequence;
+
+    static int minValue(Kind kind, const Step &step) { return levelToValue(kind, step.minLevel()); }
+    static int maxValue(Kind kind, const Step &step) { return std::max(step.maxValue(), lowestValue(kind)); }
+
+    // step of a project before Version53 (shape 4 bits of 16 shapes, min and max level 6 bits each)
+    static Step convertStep(Kind kind, uint16_t raw);
 
     // value of a step at a position (0..1) in the step, at full resolution, as MIDI value
     // (VEL: 1-127, MOD: 0-127)

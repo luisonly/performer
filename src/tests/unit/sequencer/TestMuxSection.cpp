@@ -800,40 +800,35 @@ UNIT_TEST("MuxSection") {
         }
 
         VM::Step step;
-        step.setShape(15);
+        step.setShape(4);
         step.setMinLevel(63);
-        step.setMaxLevel(0);
-        expectEqual(step.shape(), 15);
+        step.setMaxValue(0);
+        expectEqual(step.shape(), 4);
         expectEqual(step.minLevel(), 63);
-        expectEqual(step.maxLevel(), 0);
+        expectEqual(step.maxValue(), 0);
         step.setMinLevel(5);
-        expectEqual(step.shape(), 15);
+        step.setMaxValue(127);
+        expectEqual(step.shape(), 4);
         expectEqual(step.minLevel(), 5);
-        expectEqual(step.maxLevel(), 0);
-        // the 16 shapes evaluate as named (by the curve functions, not the Curve::Type names)
+        // every max value is kept exactly; VEL max 0 plays as 1
+        for (int value = 0; value < 128; ++value) {
+            step.setMaxValue(value);
+            expectEqual(VM::maxValue(VM::Kind::Mod, step), value);
+            expectEqual(VM::maxValue(VM::Kind::Vel, step), std::max(1, value));
+        }
+        expectEqual(step.shape(), 4);
+        expectEqual(step.minLevel(), 5);
+        // the five shapes evaluate as named (by the curve functions, not the Curve::Type names)
         auto at = [] (int shape, float x) { return Curve::eval(VM::shapeCurve(shape), x); };
-        expectEqual(at(0, 0.5f), 0.f);                              // low
-        expectEqual(at(1, 0.5f), 1.f);                              // high
-        expectEqual(at(2, 0.25f), 0.25f);                           // ramp up
-        expectEqual(at(3, 0.25f), 0.75f);                           // ramp down
-        expectEqual(at(4, 0.5f), 0.25f);                            // exp up
-        expectEqual(at(5, 0.5f), 0.25f);                            // exp down
-        expectTrue(at(4, 0.1f) < at(5, 0.1f));
-        expectTrue(std::abs(at(6, 0.25f) - 0.5f) < 1e-5f);          // log up
-        expectTrue(std::abs(at(7, 0.75f) - 0.5f) < 1e-5f);          // log down
-        expectTrue(std::abs(at(8, 0.25f) - 0.15625f) < 1e-5f);      // smooth up
-        expectTrue(std::abs(at(9, 0.25f) - 0.84375f) < 1e-5f);      // smooth down
-        expectEqual(at(10, 0.5f), 1.f);                             // triangle
-        expectEqual(at(10, 0.25f), 0.5f);
-        expectTrue(std::abs(at(11, 0.5f) - 1.f) < 1e-5f);           // bell
-        expectTrue(std::abs(at(11, 0.f)) < 1e-5f);
-        expectEqual(at(12, 0.25f), 0.f);                            // step up
-        expectEqual(at(12, 0.75f), 1.f);
-        expectEqual(at(13, 0.25f), 1.f);                            // step down
-        expectTrue(std::abs(at(14, 0.5f)) < 1e-5f);                 // rev bell
-        expectEqual(at(15, 0.f), 1.f);                              // exp down 2x
-        expectEqual(at(15, 0.5f), 1.f);
-        expectEqual(at(15, 0.25f), 0.25f);
+        expectEqual(at(VM::Square, 0.25f), 1.f);
+        expectEqual(at(VM::Square, 0.75f), 0.f);
+        expectEqual(at(VM::SawDown, 0.25f), 0.75f);
+        expectEqual(at(VM::SawUp, 0.25f), 0.25f);
+        expectEqual(at(VM::DoubleSaw, 0.25f), 0.5f);
+        expectEqual(at(VM::DoubleSaw, 0.5f), 0.f);
+        expectEqual(at(VM::DoubleSaw, 0.75f), 0.5f);
+        expectEqual(at(VM::Triangle, 0.25f), 0.5f);
+        expectEqual(at(VM::Triangle, 0.5f), 1.f);
 
         VM section;
         const auto &vel = section.sequence(3, VM::SlotCount - 1, VM::Kind::Vel);
@@ -846,9 +841,9 @@ UNIT_TEST("MuxSection") {
     CASE("vel/mod: curve between min and max at full resolution, VEL never 0") {
         using VM = VelModSection;
         VM::Step ramp;
-        ramp.setShape(2); // ramp up
+        ramp.setShape(VM::SawUp);
         ramp.setMinLevel(0);
-        ramp.setMaxLevel(63);
+        ramp.setMaxValue(127);
         std::set<int> vel, mod;
         for (int i = 0; i <= 1000; ++i) {
             vel.insert(VM::midiValue(VM::Kind::Vel, ramp, i / 1000.f));
@@ -858,10 +853,34 @@ UNIT_TEST("MuxSection") {
         expectEqual(*vel.begin(), 1);
         expectEqual(mod.size(), size_t(128)); // 0 ... 127, every value
         VM::Step low;
-        low.setShape(0);
+        low.setShape(VM::Square);
         low.setMinLevel(0);
-        low.setMaxLevel(0);
+        low.setMaxValue(0);
         expectEqual(VM::midiValue(VM::Kind::Vel, low, 0.3f), 1);
+    }
+
+    CASE("vel/mod: steps before version 53 convert to the nearest of the five shapes") {
+        using VM = VelModSection;
+        // position of the 16 old shapes in the curve function table
+        const int oldCurves[16] = { 0, 1, 4, 5, 10, 11, 16, 17, 22, 23, 28, 30, 2, 3, 31, 32 };
+        // shapes that sound exactly as before: low, high, ramps, triangle, steps
+        const std::set<int> exact = { 0, 1, 2, 3, 10, 12, 13 };
+        for (int kind = 0; kind < 2; ++kind) {
+            for (int shape = 0; shape < 16; ++shape) {
+                int minLevel = 10, maxLevel = 55;
+                auto step = VM::convertStep(VM::Kind(kind), (shape << 12) | (minLevel << 6) | maxLevel);
+                float min = VM::levelToValue(VM::Kind(kind), minLevel);
+                float max = VM::levelToValue(VM::Kind(kind), maxLevel);
+                float worst = 0.f;
+                for (int i = 0; i < 32; ++i) {
+                    float x = (i + 0.5f) / 32;
+                    float before = min + Curve::eval(Curve::Type(oldCurves[shape]), x) * (max - min);
+                    worst = std::max(worst, std::abs(before - VM::value(VM::Kind(kind), step, x)));
+                }
+                // approximate shapes: same direction, at most a third of the range off
+                expectTrue(worst <= (exact.count(shape) ? 0.001f : (max - min) * 0.34f));
+            }
+        }
     }
 
     CASE("vel/mod: project round trip, clear pattern, snapshot, duplicate, clipboard pattern copy") {
@@ -869,8 +888,8 @@ UNIT_TEST("MuxSection") {
         auto &a = projectARef();
         a.clear();
         a.velMod().sequence(0, 3, VM::Kind::Vel)[5].setMinLevel(7);
-        a.velMod().sequence(3, 15, VM::Kind::Mod)[63].setShape(11);
-        a.velMod().sequence(2, VM::SlotCount - 1, VM::Kind::Mod)[0].setMaxLevel(40);
+        a.velMod().sequence(3, 15, VM::Kind::Mod)[63].setShape(3);
+        a.velMod().sequence(2, VM::SlotCount - 1, VM::Kind::Mod)[0].setMaxValue(40);
         a.velMod().setMidiCc(1, 74);
 
         std::vector<uint8_t> buffer(1024 * 1024);
@@ -883,24 +902,24 @@ UNIT_TEST("MuxSection") {
         expectTrue(b.read(reader));
         expectEqual(b.velMod().sequence(0, 3, VM::Kind::Vel)[5].minLevel(), 7);
         expectEqual(b.velMod().sequence(0, 3, VM::Kind::Vel)[6].minLevel(), 50);
-        expectEqual(b.velMod().sequence(3, 15, VM::Kind::Mod)[63].shape(), 11);
-        expectEqual(b.velMod().sequence(2, VM::SlotCount - 1, VM::Kind::Mod)[0].maxLevel(), 40);
+        expectEqual(b.velMod().sequence(3, 15, VM::Kind::Mod)[63].shape(), 3);
+        expectEqual(b.velMod().sequence(2, VM::SlotCount - 1, VM::Kind::Mod)[0].maxValue(), 40);
         expectEqual(b.velMod().midiCc(1), 74);
         expectEqual(b.velMod().midiCc(0), 1);
 
         // clear pattern resets VEL / MOD of that pattern only
         b.clearPattern(3);
         expectEqual(b.velMod().sequence(0, 3, VM::Kind::Vel)[5].minLevel(), 50);
-        expectEqual(b.velMod().sequence(3, 15, VM::Kind::Mod)[63].shape(), 11);
+        expectEqual(b.velMod().sequence(3, 15, VM::Kind::Mod)[63].shape(), 3);
 
         // snapshot: VEL / MOD go into the snapshot slot and back on commit
         a.clear();
-        a.velMod().sequence(1, 0, VM::Kind::Vel)[2].setMaxLevel(9);
+        a.velMod().sequence(1, 0, VM::Kind::Vel)[2].setMaxValue(9);
         a.playState().createSnapshot();
-        expectEqual(a.velMod().sequence(1, VM::SlotCount - 1, VM::Kind::Vel)[2].maxLevel(), 9);
-        a.velMod().sequence(1, VM::SlotCount - 1, VM::Kind::Vel)[2].setMaxLevel(20);
+        expectEqual(a.velMod().sequence(1, VM::SlotCount - 1, VM::Kind::Vel)[2].maxValue(), 9);
+        a.velMod().sequence(1, VM::SlotCount - 1, VM::Kind::Vel)[2].setMaxValue(20);
         a.playState().commitSnapshot();
-        expectEqual(a.velMod().sequence(1, 0, VM::Kind::Vel)[2].maxLevel(), 20);
+        expectEqual(a.velMod().sequence(1, 0, VM::Kind::Vel)[2].maxValue(), 20);
 
         // clipboard: copying a pattern carries VEL / MOD of note tracks 1-4
         static std::unique_ptr<ClipBoard> clipBoard(new ClipBoard(a));
@@ -908,7 +927,7 @@ UNIT_TEST("MuxSection") {
         clipBoard->copyPattern(0);
         clipBoard->pastePattern(6);
         expectEqual(a.velMod().sequence(3, 6, VM::Kind::Mod)[10].minLevel(), 33);
-        expectEqual(a.velMod().sequence(1, 6, VM::Kind::Vel)[2].maxLevel(), 20);
+        expectEqual(a.velMod().sequence(1, 6, VM::Kind::Vel)[2].maxValue(), 20);
         expectTrue(sizeof(ClipBoard) < sizeof(Track) + 64);
         a.clear();
     }
@@ -1006,7 +1025,7 @@ UNIT_TEST("MuxSection") {
         project.clear();
     }
 
-    CASE("vel/mod randomizer: random shapes only from the 16, one layer, selected steps, one curve; euclidean; init; revert") {
+    CASE("vel/mod randomizer: random shapes only from the five, one layer, selected steps, one curve; euclidean; init; revert") {
         using VM = VelModSection;
         using L = VelModSequenceBuilder::Layer;
         auto &project = projectARef();
@@ -1015,7 +1034,7 @@ UNIT_TEST("MuxSection") {
         auto &mod = project.velMod().sequence(0, 0, VM::Kind::Mod);
         auto all = [] { std::bitset<CONFIG_STEP_COUNT> b; b.set(); return b; };
 
-        // random shapes: always one of the 16, most of them show up, min / max untouched
+        // random shapes: always one of the five, all of them show up, min / max untouched
         std::set<int> shapes;
         for (int seed = 1; seed <= 6; ++seed) {
             VelModSequenceBuilder builder(vel, VM::Kind::Vel, L::Shape, 16);
@@ -1027,13 +1046,13 @@ UNIT_TEST("MuxSection") {
             for (const auto &step : vel) {
                 expectTrue(step.shape() >= 0 && step.shape() < VM::ShapeCount);
                 expectEqual(step.minLevel(), 50);
-                expectEqual(step.maxLevel(), 50);
+                expectEqual(step.maxValue(), 101);
                 shapes.insert(step.shape());
             }
         }
-        expectTrue(shapes.size() >= 14);
+        expectTrue(int(shapes.size()) == VM::ShapeCount);
         // MOD untouched
-        for (const auto &step : mod) { expectEqual(step.shape(), VM::HighShape); expectEqual(step.maxLevel(), 0); }
+        for (const auto &step : mod) { expectEqual(step.shape(), int(VM::Square)); expectEqual(step.maxValue(), 0); }
 
         // random max on steps 3 and 7 only
         project.velMod().clear();
@@ -1046,14 +1065,14 @@ UNIT_TEST("MuxSection") {
             params.seed = 9;
             RandomGenerator generator(builder, params, selected);
             for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
-                if (i != 3 && i != 7) expectEqual(mod[i].maxLevel(), 0);
+                if (i != 3 && i != 7) expectEqual(mod[i].maxValue(), 0);
                 expectEqual(mod[i].minLevel(), 0);
-                expectEqual(mod[i].shape(), VM::HighShape);
+                expectEqual(mod[i].shape(), int(VM::Square));
             }
-            expectTrue(mod[3].maxLevel() != 0 || mod[7].maxLevel() != 0);
+            expectTrue(mod[3].maxValue() != 0 || mod[7].maxValue() != 0);
         }
 
-        // euclidean 4 of 16 on VEL max: accents (127) on 4 of every 16 steps, others at level 0 (1), note loop untouched
+        // euclidean 4 of 16 on VEL max: accents (127) on 4 of every 16 steps, others at 1, note loop untouched
         project.velMod().clear();
         auto &noteSequence = project.noteSequence(0, 0);
         noteSequence.setFirstStep(2);
@@ -1066,8 +1085,8 @@ UNIT_TEST("MuxSection") {
             EuclideanGenerator generator(builder, params);
             int accents = 0;
             for (int i = 0; i < 16; ++i) {
-                expectTrue(vel[i].maxLevel() == 63 || vel[i].maxLevel() == 0);
-                accents += vel[i].maxLevel() == 63;
+                expectTrue(vel[i].maxValue() == 127 || vel[i].maxValue() == 1);
+                accents += vel[i].maxValue() == 127;
             }
             expectEqual(accents, 4);
             expectEqual(noteSequence.firstStep(), 2);
@@ -1075,18 +1094,18 @@ UNIT_TEST("MuxSection") {
 
             // revert: back as before
             builder.revert();
-            for (const auto &step : vel) expectEqual(step.maxLevel(), 50);
+            for (const auto &step : vel) expectEqual(step.maxValue(), 101);
         }
 
         // init layer: only that layer back to its default
-        for (auto &step : vel) { step.setShape(5); step.setMinLevel(3); step.setMaxLevel(4); }
+        for (auto &step : vel) { step.setShape(2); step.setMinLevel(3); step.setMaxValue(4); }
         {
             VelModSequenceBuilder builder(vel, VM::Kind::Vel, L::Min, 16);
             builder.clearLayer();
             for (const auto &step : vel) {
                 expectEqual(step.minLevel(), 50);
-                expectEqual(step.maxLevel(), 4);
-                expectEqual(step.shape(), 5);
+                expectEqual(step.maxValue(), 4);
+                expectEqual(step.shape(), 2);
             }
         }
         project.clear();

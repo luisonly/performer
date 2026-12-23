@@ -60,14 +60,15 @@ private:
     Types::LayerRange _range;
 };
 
-// The same for a VEL / MOD curve, over the note track's active range (shape: one of the 16 VEL / MOD shapes, min /
-// max: levels 0-63, VEL level 0 = velocity 1).
+// The same for a VEL / MOD curve, over the note track's active range (shape: one of the five VEL / MOD shapes,
+// min: level 0-63, max: value, VEL never below 1).
 class VelModWriter : public SequenceBuilder {
 public:
     enum class Layer : uint8_t { Shape, Min, Max };
 
-    VelModWriter(VelModSection::Sequence &sequence, Layer layer, int firstStep, int length) :
+    VelModWriter(VelModSection::Sequence &sequence, VelModSection::Kind kind, Layer layer, int firstStep, int length) :
         _sequence(sequence),
+        _kind(kind),
         _layer(layer),
         _firstStep(firstStep),
         _length(length)
@@ -86,9 +87,9 @@ public:
         }
         const auto &step = _sequence[_firstStep + index];
         switch (_layer) {
-        case Layer::Shape:  return float(step.shape()) / (VelModSection::ShapeCount - 1);
+        case Layer::Shape:  return (step.shape() + 0.5f) / VelModSection::ShapeCount;
         case Layer::Min:    return float(step.minLevel()) / (VelModSection::LevelCount - 1);
-        case Layer::Max:    return float(step.maxLevel()) / (VelModSection::LevelCount - 1);
+        case Layer::Max:    return float(VelModSection::maxValue(_kind, step) - lowest()) / (127 - lowest());
         }
         return 0.f;
     }
@@ -99,9 +100,9 @@ public:
         auto &step = _sequence[_firstStep + index];
         value = clamp(value, 0.f, 1.f);
         switch (_layer) {
-        case Layer::Shape:  step.setShape(int(std::round(value * (VelModSection::ShapeCount - 1)))); break;
+        case Layer::Shape:  step.setShape(int(value * VelModSection::ShapeCount)); break;   // every shape equally likely
         case Layer::Min:    step.setMinLevel(int(std::round(value * (VelModSection::LevelCount - 1)))); break;
-        case Layer::Max:    step.setMaxLevel(int(std::round(value * (VelModSection::LevelCount - 1)))); break;
+        case Layer::Max:    step.setMaxValue(int(std::round(lowest() + value * (127 - lowest())))); break;
         }
     }
 
@@ -110,7 +111,10 @@ public:
     void clearLayer() override {}
 
 private:
+    int lowest() const { return VelModSection::lowestValue(_kind); }
+
     VelModSection::Sequence &_sequence;
+    VelModSection::Kind _kind;
     Layer _layer;
     int _firstStep;
     int _length;
@@ -147,19 +151,21 @@ uint32_t layerSeed(uint32_t trackSeed, int layer) {
     return hash(trackSeed + 0x9e3779b9u * uint32_t(layer + 1));
 }
 
-void randomizeVelMod(VelModSection::Sequence &sequence, uint32_t seed, int firstStep, int length) {
-    VelModWriter shape(sequence, VelModWriter::Layer::Shape, firstStep, length);
-    VelModWriter min(sequence, VelModWriter::Layer::Min, firstStep, length);
-    VelModWriter max(sequence, VelModWriter::Layer::Max, firstStep, length);
+void randomizeVelMod(VelModSection::Sequence &sequence, VelModSection::Kind kind, uint32_t seed, int firstStep, int length) {
+    VelModWriter shape(sequence, kind, VelModWriter::Layer::Shape, firstStep, length);
+    VelModWriter min(sequence, kind, VelModWriter::Layer::Min, firstStep, length);
+    VelModWriter max(sequence, kind, VelModWriter::Layer::Max, firstStep, length);
     randomizeLayer(shape, layerSeed(seed, 0));
     randomizeLayer(min, layerSeed(seed, 1));
     randomizeLayer(max, layerSeed(seed, 2));
     for (int i = firstStep; i < firstStep + length; ++i) {
         auto &step = sequence[i];
-        if (step.minLevel() > step.maxLevel()) {
-            int minLevel = step.minLevel();
-            step.setMinLevel(step.maxLevel());
-            step.setMaxLevel(minLevel);
+        int min = VelModSection::minValue(kind, step);
+        int max = VelModSection::maxValue(kind, step);
+        if (min > max) {
+            step.setMinLevel(VelModSection::valueToLevel(kind, max));
+            // the min level nearest to max can be one above it
+            step.setMaxValue(std::max(min, VelModSection::minValue(kind, step)));
         }
     }
 }
@@ -174,8 +180,8 @@ void randomizeNoteTrack(Project &project, int trackIndex, uint32_t seed, int den
     int firstStep = sequence.firstStep();
     int length = sequence.lastStep() - firstStep + 1;
     auto &velMod = project.velMod();
-    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Vel), layerSeed(seed, 1), firstStep, length);
-    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Mod), layerSeed(seed, 2), firstStep, length);
+    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Vel), VelModSection::Kind::Vel, layerSeed(seed, 1), firstStep, length);
+    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Mod), VelModSection::Kind::Mod, layerSeed(seed, 2), firstStep, length);
 }
 
 void randomizeCurveTrack(Project &project, int trackIndex, uint32_t seed) {

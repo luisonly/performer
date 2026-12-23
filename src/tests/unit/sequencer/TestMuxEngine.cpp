@@ -1283,12 +1283,12 @@ UNIT_TEST("MuxEngine") {
         h.simulator->wait(5);
         button(h, Key::Step2, false);
         expectEqual(vel[2].minLevel(), 52);
-        expectEqual(vel[2].maxLevel(), 50);
+        expectEqual(vel[2].maxValue(), 101);
         expectEqual(vel[1].minLevel(), 50);
         expectEqual(mod[2].minLevel(), 0);
         expectEqual(h.project().velMod().sequence(0, 1, VelModSection::Kind::Vel)[2].minLevel(), 50);
 
-        // MOD page, F1 (SHAPE): shape of step 1 from high (1) to ramp up (2)
+        // MOD page, F1 (SHAPE): shape of step 1 from square (0) to saw down (1)
         pressKey(h, Key::Track0);
         expectEqual(view(h), 2);
         pressKey(h, Key::F0);
@@ -1296,8 +1296,8 @@ UNIT_TEST("MuxEngine") {
         h.simulator->rotateEncoder(1);
         h.simulator->wait(5);
         button(h, Key::Step0, false);
-        expectEqual(mod[0].shape(), 2);
-        expectEqual(vel[0].shape(), VelModSection::HighShape);
+        expectEqual(mod[0].shape(), int(VelModSection::SawDown));
+        expectEqual(vel[0].shape(), int(VelModSection::Square));
 
         pressKey(h, Key::Track0);
         expectEqual(view(h), 0);
@@ -1569,9 +1569,9 @@ UNIT_TEST("MuxEngine") {
         h.setupNoteTracks();
         auto &vel = h.project().velMod().sequence(0, 0, VM::Kind::Vel);
         for (int i = 0; i < 16; ++i) {
-            vel[i].setShape(VM::HighShape);
+            vel[i].setShape(VM::Square);
             vel[i].setMinLevel((i * 63 + 7) / 15);
-            vel[i].setMaxLevel((i * 63 + 7) / 15);
+            vel[i].setMaxValue(VM::levelToValue(VM::Kind::Vel, (i * 63 + 7) / 15));
         }
         noteOutput(h, 0, 2, velTrack(0));
         h.simulator->wait(10);
@@ -1606,16 +1606,16 @@ UNIT_TEST("MuxEngine") {
         h.project().setTrackMode(1, Track::TrackMode::Note);
     }
 
-    CASE("vel/mod: MOD sine, Midi CC 74, source MOD Track 1: CC 74 moves, no repeats, not flooding, never on CV") {
+    CASE("vel/mod: MOD triangle, Midi CC 74, source MOD Track 1: CC 74 moves, no repeats, not flooding, never on CV") {
         Harness &h = harness();
         h.project().clear();
         h.setupNoteTracks();
         h.project().velMod().setMidiCc(0, 74);
         auto &mod = h.project().velMod().sequence(0, 0, VM::Kind::Mod);
         for (int i = 0; i < 16; ++i) {
-            mod[i].setShape(11); // bell (sine)
+            mod[i].setShape(VM::Triangle);
             mod[i].setMinLevel(0);
-            mod[i].setMaxLevel(63);
+            mod[i].setMaxValue(127);
         }
         modOutput(h, 0, 3, 0);
         h.simulator->wait(10);
@@ -1657,9 +1657,9 @@ UNIT_TEST("MuxEngine") {
         for (int kind = 0; kind < 2; ++kind) {
             auto &sequence = h.project().velMod().sequence(0, 0, VM::Kind(kind));
             for (int i = 0; i < 16; ++i) {
-                sequence[i].setShape(2); // ramp up
+                sequence[i].setShape(VM::SawUp);
                 sequence[i].setMinLevel(0);
-                sequence[i].setMaxLevel(63);
+                sequence[i].setMaxValue(127);
             }
         }
         noteOutput(h, 0, 2, velTrack(0));

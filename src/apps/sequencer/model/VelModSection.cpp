@@ -1,33 +1,73 @@
 #include "VelModSection.h"
 
+#include "ProjectVersion.h"
+
 // Positions in Curve's function table (what Curve::eval and the Curve track's shape icons use). The Curve::Type
 // names do not follow that table (e.g. Curve::RampUp evaluates the step up shape), so the positions are listed.
 static const Curve::Type shapeCurves[VelModSection::ShapeCount] = {
-    Curve::Type(0),     // low (flat at min)
-    Curve::Type(1),     // high (flat at max)
-    Curve::Type(4),     // ramp up
-    Curve::Type(5),     // ramp down
-    Curve::Type(10),    // exp up
-    Curve::Type(11),    // exp down
-    Curve::Type(16),    // log up
-    Curve::Type(17),    // log down
-    Curve::Type(22),    // smooth up
-    Curve::Type(23),    // smooth down
+    Curve::Type(3),     // square (step down)
+    Curve::Type(5),     // saw down (ramp down)
+    Curve::Type(4),     // saw up (ramp up)
+    Curve::Type(8),     // double saw (double ramp up half)
     Curve::Type(28),    // triangle
-    Curve::Type(30),    // bell (also the sine shape: one cosine cycle per step)
-    Curve::Type(2),     // step up
-    Curve::Type(3),     // step down
-    Curve::Type(31),    // rev bell
-    Curve::Type(32),    // exp down 2x
 };
+
+static const char *shapeNames[VelModSection::ShapeCount] = { "SQUARE", "SAW DOWN", "SAW UP", "DOUBLE SAW", "TRIANGLE" };
+
+// the 16 shapes before Version53: nearest of the five, with min and max swapped where the shape is upside down
+enum class Flat : uint8_t { No, Min, Max };
+static const struct {
+    uint8_t shape;
+    bool swap;
+    Flat flat;
+} oldShapes[16] = {
+    { VelModSection::Square,    false,  Flat::Min },    // low
+    { VelModSection::Square,    false,  Flat::Max },    // high
+    { VelModSection::SawUp,     false,  Flat::No },     // ramp up
+    { VelModSection::SawDown,   false,  Flat::No },     // ramp down
+    { VelModSection::SawUp,     false,  Flat::No },     // exp up
+    { VelModSection::SawDown,   false,  Flat::No },     // exp down
+    { VelModSection::SawUp,     false,  Flat::No },     // log up
+    { VelModSection::SawDown,   false,  Flat::No },     // log down
+    { VelModSection::SawUp,     false,  Flat::No },     // smooth up
+    { VelModSection::SawDown,   false,  Flat::No },     // smooth down
+    { VelModSection::Triangle,  false,  Flat::No },     // triangle
+    { VelModSection::Triangle,  false,  Flat::No },     // bell
+    { VelModSection::Square,    true,   Flat::No },     // step up
+    { VelModSection::Square,    false,  Flat::No },     // step down
+    { VelModSection::Triangle,  true,   Flat::No },     // rev bell
+    { VelModSection::DoubleSaw, true,   Flat::No },     // exp down 2x
+};
+
+VelModSection::Step VelModSection::convertStep(Kind kind, uint16_t raw) {
+    const auto &old = oldShapes[raw >> 12];
+    int min = (raw >> 6) & 0x3f;
+    int max = raw & 0x3f;
+    if (old.flat == Flat::Min) {
+        max = min;
+    } else if (old.flat == Flat::Max) {
+        min = max;
+    } else if (old.swap) {
+        std::swap(min, max);
+    }
+    Step step;
+    step.setShape(old.shape);
+    step.setMinLevel(min);
+    step.setMaxValue(levelToValue(kind, max));
+    return step;
+}
+
+const char *VelModSection::shapeName(int shape) {
+    return shapeNames[clamp(shape, 0, ShapeCount - 1)];
+}
 
 Curve::Type VelModSection::shapeCurve(int shape) {
     return shapeCurves[clamp(shape, 0, ShapeCount - 1)];
 }
 
 float VelModSection::value(Kind kind, const Step &step, float fraction) {
-    float min = levelToValue(kind, step.minLevel());
-    float max = levelToValue(kind, step.maxLevel());
+    float min = minValue(kind, step);
+    float max = maxValue(kind, step);
     float shape = Curve::eval(shapeCurve(step.shape()), clamp(fraction, 0.f, 1.f));
     return min + shape * (max - min);
 }
@@ -85,11 +125,16 @@ void VelModSection::write(VersionedSerializedWriter &writer) const {
 void VelModSection::read(VersionedSerializedReader &reader) {
     for (auto &track : _sequences) {
         for (auto &slot : track) {
-            for (auto &sequence : slot) {
-                for (auto &step : sequence) {
+            for (int kind = 0; kind < int(Kind::Last); ++kind) {
+                for (auto &step : slot[kind]) {
                     uint16_t raw = 0;
                     reader.read(raw);
-                    step.setRaw(raw);
+                    // five shapes, exact max value added in Version53
+                    if (reader.dataVersion() >= ProjectVersion::Version53) {
+                        step.setRaw(raw);
+                    } else {
+                        step = convertStep(Kind(kind), raw);
+                    }
                 }
             }
         }

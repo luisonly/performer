@@ -134,8 +134,8 @@ UNIT_TEST("SdRandom") {
                 expectEqual(vel[i].raw(), velBefore[i].raw());
                 expectEqual(mod[i].raw(), modBefore[i].raw());
             }
-            expectTrue(vel[i].minLevel() <= vel[i].maxLevel());
-            expectTrue(mod[i].minLevel() <= mod[i].maxLevel());
+            expectTrue(VelModSection::minValue(VelModSection::Kind::Vel, vel[i]) <= VelModSection::maxValue(VelModSection::Kind::Vel, vel[i]));
+            expectTrue(VelModSection::minValue(VelModSection::Kind::Mod, mod[i]) <= VelModSection::maxValue(VelModSection::Kind::Mod, mod[i]));
             expectTrue(VelModSection::levelToValue(VelModSection::Kind::Vel, vel[i].minLevel()) >= 1);
         }
 
@@ -165,7 +165,7 @@ UNIT_TEST("SdRandom") {
         expectTrue(sameVelMod(project.velMod().sequence(1, 0, VelModSection::Kind::Vel), vel2));
     }
 
-    CASE("full range: all 16 VEL / MOD shapes, low and high levels, many curve shapes") {
+    CASE("full range: all five VEL / MOD shapes, low and high levels, many curve shapes") {
         auto &project = projectRef();
         setupProject(project);
         std::set<int> velShapes, curveShapes;
@@ -176,13 +176,13 @@ UNIT_TEST("SdRandom") {
             for (int i = 0; i < 16; ++i) {
                 velShapes.insert(vel[i].shape());
                 lowest = std::min(lowest, vel[i].minLevel());
-                highest = std::max(highest, vel[i].maxLevel());
+                highest = std::max(highest, vel[i].maxValue());
                 curveShapes.insert(project.track(4).curveTrack().sequence(0).step(i).shape());
             }
         }
         expectEqual(int(velShapes.size()), VelModSection::ShapeCount);
         expectTrue(lowest <= 2);
-        expectTrue(highest >= 61);
+        expectTrue(highest >= 123);
         expectTrue(int(curveShapes.size()) >= 30);
     }
 
