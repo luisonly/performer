@@ -140,6 +140,7 @@ private:
         MuxFreezeSequence muxFreeze;
         // VEL / MOD of note tracks 1-4 (does not grow the clipboard: a track is larger than a pattern)
         VelModSection::Sequence velMod[VelModSection::TrackCount][int(VelModSection::Kind::Last)];
+        VelModSection::Settings velModSettings[VelModSection::TrackCount][int(VelModSection::Kind::Last)];
     };
 
     Project &_project;

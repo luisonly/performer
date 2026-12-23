@@ -153,8 +153,8 @@ bool TopPage::velModAvailable() const {
 void TopPage::setMode(Mode mode) {
     auto &pages = _manager.pages();
 
-    // leaving the step page: back to notes next time
-    if (mode != Mode::SequenceEdit) {
+    // leaving the step page: back to notes next time (the page button alone, or with a key without a page, stays)
+    if (mode != Mode::SequenceEdit && PageKeyMap::isPageKey(int(mode))) {
         _velModView = 0;
     }
 

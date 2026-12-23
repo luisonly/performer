@@ -25,6 +25,18 @@ static const ContextMenuModel::Item contextMenuItems[] = {
     { "GEN" },
 };
 
+// quick edit: page + steps 9-16, same places as last step and divisor on the curve track page
+static const VelModListModel::Item quickEditItems[8] = {
+    VelModListModel::Item::Last,
+    VelModListModel::Item::Length,
+    VelModListModel::Item::Last,
+    VelModListModel::Item::MuxDiv,
+    VelModListModel::Item::Last,
+    VelModListModel::Item::Last,
+    VelModListModel::Item::Last,
+    VelModListModel::Item::Last,
+};
+
 static const char *functionNames[] = { "SHAPE", "MIN", "MAX", nullptr, nullptr };
 
 static const char *layerName(VelModEditPage::Layer layer) {
@@ -78,6 +90,22 @@ VelModSection::Sequence &VelModEditPage::sequence() {
     return _project.velMod().sequence(_project.selectedTrackIndex(), _project.selectedPatternIndex(), _kind);
 }
 
+VelModSection::Settings &VelModEditPage::settings() {
+    return _project.velMod().settings(_project.selectedTrackIndex(), _project.selectedPatternIndex(), _kind);
+}
+
+int VelModEditPage::playingStep() const {
+    const auto &trackEngine = _engine.selectedTrackEngine().as<NoteTrackEngine>();
+    return trackEngine.isActiveSequence(_project.selectedNoteSequence()) ? trackEngine.velModStep(_kind) : -1;
+}
+
+void VelModEditPage::quickEdit(int index) {
+    if (quickEditItems[index] != VelModListModel::Item::Last) {
+        _listModel.setSettings(&settings());
+        _manager.pages().quickEdit.show(_listModel, int(quickEditItems[index]));
+    }
+}
+
 void VelModEditPage::enter() {
     _showDetail = false;
 }
@@ -97,10 +125,9 @@ void VelModEditPage::draw(Canvas &canvas) {
     WindowPainter::drawActiveFunction(canvas, layerName(_layer));
     WindowPainter::drawFooter(canvas, functionNames, pageKeyState(), int(_layer));
 
-    const auto &noteSequence = _project.selectedNoteSequence();
     const auto &trackEngine = _engine.selectedTrackEngine().as<NoteTrackEngine>();
-    bool isActiveSequence = trackEngine.isActiveSequence(noteSequence);
-    int currentStep = isActiveSequence ? trackEngine.currentStep() : -1;
+    int currentStep = playingStep();
+    int length = settings().length();
     const auto &steps = sequence();
 
     const int stepWidth = Width / StepCount;
@@ -109,11 +136,11 @@ void VelModEditPage::draw(Canvas &canvas) {
     const int curveY = 24;
     const int curveHeight = 20;
 
-    // loop points of the note sequence (VEL / MOD play on its playhead)
+    // loop points: the curve's own length
     canvas.setBlendMode(BlendMode::Set);
     canvas.setColor(Color::Bright);
-    SequencePainter::drawLoopStart(canvas, (noteSequence.firstStep() - stepOffset) * stepWidth + 1, loopY, stepWidth - 2);
-    SequencePainter::drawLoopEnd(canvas, (noteSequence.lastStep() - stepOffset) * stepWidth + 1, loopY, stepWidth - 2);
+    SequencePainter::drawLoopStart(canvas, (0 - stepOffset) * stepWidth + 1, loopY, stepWidth - 2);
+    SequencePainter::drawLoopEnd(canvas, (length - 1 - stepOffset) * stepWidth + 1, loopY, stepWidth - 2);
 
     // grid
     canvas.setColor(Color::Low);
@@ -133,18 +160,20 @@ void VelModEditPage::draw(Canvas &canvas) {
         float max = VelModSection::maxValue(_kind, step) / 127.f;
 
         canvas.setBlendMode(BlendMode::Set);
-        if (stepIndex > noteSequence.firstStep() && stepIndex <= noteSequence.lastStep()) {
+        // steps beyond the length are not played: dimmed
+        bool active = stepIndex < length;
+        if (stepIndex > 0 && active) {
             canvas.setColor(Color::Bright);
             canvas.point(x, loopY);
         }
 
         // step number
-        canvas.setColor(_stepSelection[stepIndex] ? Color::Bright : Color::Medium);
+        canvas.setColor(_stepSelection[stepIndex] ? Color::Bright : active ? Color::Medium : Color::Low);
         FixedStringBuilder<8> str("%d", stepIndex + 1);
         canvas.drawText(x + (stepWidth - canvas.textWidth(str) + 1) / 2, 18, str);
 
         // curve
-        canvas.setColor(Color::Bright);
+        canvas.setColor(active ? Color::Bright : Color::Low);
         canvas.setBlendMode(BlendMode::Add);
         drawCurve(canvas, x, curveY, stepWidth, curveHeight, lastY, Curve::function(VelModSection::shapeCurve(step.shape())), min, max);
 
@@ -160,11 +189,11 @@ void VelModEditPage::draw(Canvas &canvas) {
         }
     }
 
-    // cursor: the note track's playhead
+    // cursor: the curve's playhead
     if (currentStep >= stepOffset && currentStep < stepOffset + StepCount) {
         canvas.setBlendMode(BlendMode::Set);
         canvas.setColor(Color::Bright);
-        int x = int(((currentStep - stepOffset) + trackEngine.velModFraction()) * stepWidth);
+        int x = int(((currentStep - stepOffset) + trackEngine.velModFraction(_kind)) * stepWidth);
         canvas.vline(std::min(x, Width - 1), curveY, curveHeight);
     }
 
@@ -178,17 +207,27 @@ void VelModEditPage::draw(Canvas &canvas) {
 
 void VelModEditPage::updateLeds(Leds &leds) {
     const auto &noteSequence = _project.selectedNoteSequence();
-    const auto &trackEngine = _engine.selectedTrackEngine().as<NoteTrackEngine>();
-    int currentStep = trackEngine.isActiveSequence(noteSequence) ? trackEngine.currentStep() : -1;
+    int currentStep = playingStep();
+    int length = settings().length();
 
     for (int i = 0; i < StepCount; ++i) {
         int stepIndex = stepOffset() + i;
         bool red = stepIndex == currentStep || _stepSelection[stepIndex];
-        bool green = stepIndex != currentStep && (noteSequence.step(stepIndex).gate() || _stepSelection[stepIndex]);
+        bool green = stepIndex != currentStep && (stepIndex < length || _stepSelection[stepIndex]);
         leds.set(MatrixMap::fromStep(i), red, green);
     }
 
     LedPainter::drawSelectedSequenceSection(leds, noteSequence.section());
+
+    // show quick edit keys
+    if (globalKeyState()[Key::Page] && !globalKeyState()[Key::Shift]) {
+        for (int i = 0; i < 8; ++i) {
+            int index = MatrixMap::fromStep(i + 8);
+            leds.unmask(index);
+            leds.set(index, false, quickEditItems[i] != VelModListModel::Item::Last);
+            leds.mask(index);
+        }
+    }
 }
 
 void VelModEditPage::keyDown(KeyEvent &event) {
@@ -211,6 +250,12 @@ void VelModEditPage::keyPress(KeyPressEvent &event) {
 
     if (key.pageModifier() && event.count() == 2) {
         contextShow(true);
+        event.consume();
+        return;
+    }
+
+    if (key.isQuickEdit()) {
+        quickEdit(key.quickEdit());
         event.consume();
         return;
     }
@@ -406,9 +451,8 @@ void VelModEditPage::generateSequence() {
     // come from the five VEL / MOD shapes
     _manager.pages().generatorSelect.show([this] (bool success, Generator::Mode mode) {
         if (success) {
-            const auto &noteSequence = _project.selectedNoteSequence();
             auto builder = _builderContainer.create<VelModSequenceBuilder>(
-                sequence(), _kind, VelModSequenceBuilder::Layer(_layer), noteSequence.lastStep() - noteSequence.firstStep() + 1);
+                sequence(), _kind, VelModSequenceBuilder::Layer(_layer), settings().length());
             if (_stepSelection.none()) {
                 _stepSelection.selectAll();
             }

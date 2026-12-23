@@ -883,6 +883,30 @@ UNIT_TEST("MuxSection") {
         }
     }
 
+    CASE("vel/mod: settings limits; older projects take over the note track's range and mux div") {
+        using VM = VelModSection;
+        VM section;
+        auto &vel = section.settings(1, 4, VM::Kind::Vel);
+        expectEqual(vel.muxDiv(), 1);
+        expectEqual(vel.length(), 16);
+        vel.setMuxDiv(99); vel.setLength(99);
+        expectEqual(vel.muxDiv(), 16);
+        expectEqual(vel.length(), 64);
+        vel.setMuxDiv(0); vel.setLength(0);
+        expectEqual(vel.muxDiv(), 1);
+        expectEqual(vel.length(), 1);
+
+        for (int i = 0; i < CONFIG_STEP_COUNT; ++i) section.sequence(1, 4, VM::Kind::Mod)[i].setMaxValue(i);
+        section.convertPattern(1, 4, 5, 12, 3);
+        const auto &mod = section.sequence(1, 4, VM::Kind::Mod);
+        expectEqual(mod[0].maxValue(), 5);
+        expectEqual(mod[11].maxValue(), 16);
+        expectEqual(mod[63].maxValue(), 4);
+        expectEqual(section.settings(1, 4, VM::Kind::Mod).length(), 12);
+        expectEqual(section.settings(1, 4, VM::Kind::Vel).muxDiv(), 3);
+        expectEqual(section.settings(1, 5, VM::Kind::Vel).muxDiv(), 1);
+    }
+
     CASE("vel/mod: project round trip, clear pattern, snapshot, duplicate, clipboard pattern copy") {
         using VM = VelModSection;
         auto &a = projectARef();
@@ -891,6 +915,8 @@ UNIT_TEST("MuxSection") {
         a.velMod().sequence(3, 15, VM::Kind::Mod)[63].setShape(3);
         a.velMod().sequence(2, VM::SlotCount - 1, VM::Kind::Mod)[0].setMaxValue(40);
         a.velMod().setMidiCc(1, 74);
+        a.velMod().settings(2, 7, VM::Kind::Mod).setMuxDiv(5);
+        a.velMod().settings(2, 7, VM::Kind::Mod).setLength(37);
 
         std::vector<uint8_t> buffer(1024 * 1024);
         MemoryWriter memoryWriter(buffer.data(), buffer.size());
@@ -906,6 +932,9 @@ UNIT_TEST("MuxSection") {
         expectEqual(b.velMod().sequence(2, VM::SlotCount - 1, VM::Kind::Mod)[0].maxValue(), 40);
         expectEqual(b.velMod().midiCc(1), 74);
         expectEqual(b.velMod().midiCc(0), 1);
+        expectEqual(b.velMod().settings(2, 7, VM::Kind::Mod).muxDiv(), 5);
+        expectEqual(b.velMod().settings(2, 7, VM::Kind::Mod).length(), 37);
+        expectEqual(b.velMod().settings(2, 7, VM::Kind::Vel).length(), 16);
 
         // clear pattern resets VEL / MOD of that pattern only
         b.clearPattern(3);
@@ -924,8 +953,10 @@ UNIT_TEST("MuxSection") {
         // clipboard: copying a pattern carries VEL / MOD of note tracks 1-4
         static std::unique_ptr<ClipBoard> clipBoard(new ClipBoard(a));
         a.velMod().sequence(3, 0, VM::Kind::Mod)[10].setMinLevel(33);
+        a.velMod().settings(3, 0, VM::Kind::Mod).setLength(9);
         clipBoard->copyPattern(0);
         clipBoard->pastePattern(6);
+        expectEqual(a.velMod().settings(3, 6, VM::Kind::Mod).length(), 9);
         expectEqual(a.velMod().sequence(3, 6, VM::Kind::Mod)[10].minLevel(), 33);
         expectEqual(a.velMod().sequence(1, 6, VM::Kind::Vel)[2].maxValue(), 20);
         expectTrue(sizeof(ClipBoard) < sizeof(Track) + 64);

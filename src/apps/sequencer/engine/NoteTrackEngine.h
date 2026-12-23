@@ -43,8 +43,9 @@ public:
     bool isActiveSequence(const NoteSequence &sequence) const { return &sequence == _sequence; }
 
     int currentStep() const { return _currentStep; }
-    // VEL / MOD position in the current step (0..1)
-    float velModFraction() const { return std::min(1.f, float(_velModTick) / _velModInterval); }
+    // VEL / MOD playheads: step (-1 = not started) and position in the step (0..1)
+    int velModStep(VelModSection::Kind kind) const { return _velMod.started ? _velMod.heads[int(kind)].step : -1; }
+    float velModFraction(VelModSection::Kind kind) const { return velModFraction(int(kind), velModDiv(int(kind))); }
     int currentRecordStep() const { return _stepRecorder.stepIndex(); }
     void setCurrentRecordStep(int value) {
         _stepRecorder.setStepIndex(value);
@@ -105,11 +106,44 @@ private:
     // set while triggering a step whose gate is filtered out by gate freeze (CV still updates)
     bool _gateMuted = false;
 
-    // VEL / MOD (tracks 1-4): position in the current step, on the note playhead; held while frozen
-    uint32_t _velModTick = 0;
-    uint32_t _velModInterval = 1;
-    bool _velModHold = false;
-    void updateVelMod(bool restart, uint32_t interval);
+    // VEL / MOD (tracks 1-4, doc/VEL_MOD_SHAPES_DIV_SPEC.md, 3 and 4): each curve has its own playhead on the track's
+    // clock. Internal mux: one step every clock value * 8 * curve mux div ticks (like a track). Received mux notes:
+    // every curve mux div received pulses. Own clock: every curve mux div track steps.
+    // Freeze holds the curves from the track's first held step to its next new step, so they stay aligned with the
+    // notes; loops of 2+ replay them from where they were at the start of the loop's first step.
+    enum class VelModEvent : uint8_t {
+        None,       // no track step on this tick
+        Advance,    // the track moved to a new step
+        Hold,       // frozen: the track held its step
+        LoopStart,  // first step of a pass of a loop of 2+
+        LoopStep,   // any other looped step
+    };
+
+    struct VelModHead {
+        uint16_t ticks = 0;     // since the start of the step
+        uint8_t step = 0;
+        uint8_t pulses = 0;     // pulses since the start of the step; internal mux: 1 = the step has ended (while held)
+    };
+    typedef std::array<VelModHead, int(VelModSection::Kind::Last)> VelModHeads;
+
+    struct VelModState {
+        VelModHeads heads;
+        VelModHeads returnHeads;                                // where the curves were when the loop started
+        std::array<VelModHeads, LoopHistorySize> history;       // at the start of the last steps played, oldest first
+        uint8_t historyCount = 0;
+        bool started = false;
+        bool hold = false;
+        bool looping = false;
+    };
+    VelModState _velMod;
+    uint32_t _velModPeriod = 1;     // ticks of one step at curve mux div 1
+
+    void updateVelMod(VelModEvent event, uint32_t trackDivisor);
+    void advanceVelMod(bool internal, bool pulse);
+    void endHeldVelModSteps(bool internal);
+    void restartVelMod() { _velMod.heads = VelModHeads(); _velMod.started = _velMod.hold = _velMod.looping = false; }
+    int velModDiv(int kind) const;
+    float velModFraction(int kind, int muxDiv) const;
 
     struct Gate {
         uint32_t tick;

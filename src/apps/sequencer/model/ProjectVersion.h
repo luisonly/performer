@@ -158,6 +158,9 @@ enum ProjectVersion {
     // VelModSection steps: five shapes, 3 + 6 + 7 bits (shape, min level, max value)
     Version53 = 53,
 
+    // added VelModSection settings per curve and pattern (mux div, length)
+    Version54 = 54,
+
 
     // automatically derive latest version
     Last,

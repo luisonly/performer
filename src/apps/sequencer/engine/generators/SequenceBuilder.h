@@ -103,8 +103,8 @@ typedef SequenceBuilderImpl<ArpSequence> ArpSequenceBuilder;
 
 // VEL / MOD curve of a note track (doc/NOTE_RANGE_RANDOM_VEL_MOD_SPEC.md part 2, step 5).
 // Layer: shape (one of the five VEL / MOD shapes, so generators only ever pick those), min level or max value.
-// VEL / MOD have no loop of their own (they play on the note track's): setLength is ignored and step indices are
-// absolute (0-63), like the step selection.
+// Generators never change the curve's length: setLength is ignored. Step indices are absolute (0-63), like the step
+// selection.
 class VelModSequenceBuilder : public SequenceBuilder {
 public:
     enum class Layer : uint8_t { Shape, Min, Max };

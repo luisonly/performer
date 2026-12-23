@@ -208,6 +208,26 @@ bool Project::read(VersionedSerializedReader &reader) {
     if (reader.dataVersion() >= ProjectVersion::Version48) {
         _velMod.read(reader);
     }
+    // VEL / MOD played on the note track's steps before Version54
+    if (reader.dataVersion() < ProjectVersion::Version54) {
+        for (int trackIndex = 0; trackIndex < VelModSection::TrackCount; ++trackIndex) {
+            const auto &track = _tracks[trackIndex];
+            if (track.trackMode() != Track::TrackMode::Note) {
+                continue;
+            }
+            // a linked track runs on the clock of the track it links to
+            const auto *clockTrack = &track;
+            for (int i = 0; i < CONFIG_TRACK_COUNT && clockTrack->linkTrack() >= 0; ++i) {
+                clockTrack = &_tracks[clockTrack->linkTrack()];
+            }
+            int muxDiv = clockTrack->followsMux() ? clockTrack->muxDiv() : 1;
+            for (int slot = 0; slot < VelModSection::SlotCount; ++slot) {
+                const auto &sequence = track.noteTrack().sequence(slot);
+                int firstStep = sequence.firstStep();
+                _velMod.convertPattern(trackIndex, slot, firstStep, sequence.lastStep() - firstStep + 1, muxDiv);
+            }
+        }
+    }
 
     bool success = reader.checkHash();
     if (success) {

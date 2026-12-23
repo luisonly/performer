@@ -60,7 +60,7 @@ private:
     Types::LayerRange _range;
 };
 
-// The same for a VEL / MOD curve, over the note track's active range (shape: one of the five VEL / MOD shapes,
+// The same for a VEL / MOD curve, over the curve's own length (shape: one of the five VEL / MOD shapes,
 // min: level 0-63, max: value, VEL never below 1).
 class VelModWriter : public SequenceBuilder {
 public:
@@ -177,11 +177,10 @@ void randomizeNoteTrack(Project &project, int trackIndex, uint32_t seed, int den
     LayerWriter<NoteSequence> gate(sequence, NoteSequence::Layer::Gate);
     randomizeLayer(gate, layerSeed(seed, 0), densityToBias(density));
 
-    int firstStep = sequence.firstStep();
-    int length = sequence.lastStep() - firstStep + 1;
+    // VEL / MOD over their own length (mux div and length stay)
     auto &velMod = project.velMod();
-    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Vel), VelModSection::Kind::Vel, layerSeed(seed, 1), firstStep, length);
-    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Mod), VelModSection::Kind::Mod, layerSeed(seed, 2), firstStep, length);
+    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Vel), VelModSection::Kind::Vel, layerSeed(seed, 1), 0, velMod.settings(trackIndex, pattern, VelModSection::Kind::Vel).length());
+    randomizeVelMod(velMod.sequence(trackIndex, pattern, VelModSection::Kind::Mod), VelModSection::Kind::Mod, layerSeed(seed, 2), 0, velMod.settings(trackIndex, pattern, VelModSection::Kind::Mod).length());
 }
 
 void randomizeCurveTrack(Project &project, int trackIndex, uint32_t seed) {

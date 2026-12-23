@@ -98,6 +98,25 @@ public:
 
     typedef std::array<Step, CONFIG_STEP_COUNT> Sequence;
 
+    // per curve and pattern (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 3): the curve has its own playhead, it plays steps
+    // 1 ... length forward, one step every mux div mux steps (track on its own clock: every mux div track steps)
+    static constexpr int MaxMuxDiv = 16;
+
+    class Settings {
+    public:
+        int muxDiv() const { return _muxDiv; }
+        void setMuxDiv(int muxDiv) { _muxDiv = clamp(muxDiv, 1, MaxMuxDiv); }
+
+        int length() const { return _length; }
+        void setLength(int length) { _length = clamp(length, 1, CONFIG_STEP_COUNT); }
+
+        void clear() { *this = Settings(); }
+
+    private:
+        uint8_t _muxDiv = 1;
+        uint8_t _length = 16;
+    };
+
     static int minValue(Kind kind, const Step &step) { return levelToValue(kind, step.minLevel()); }
     static int maxValue(Kind kind, const Step &step) { return std::max(step.maxValue(), lowestValue(kind)); }
 
@@ -121,6 +140,9 @@ public:
     const Sequence &sequence(int trackIndex, int slot, Kind kind) const { return _sequences[trackIndex][slot][int(kind)]; }
           Sequence &sequence(int trackIndex, int slot, Kind kind)       { return _sequences[trackIndex][slot][int(kind)]; }
 
+    const Settings &settings(int trackIndex, int slot, Kind kind) const { return _settings[trackIndex][slot][int(kind)]; }
+          Settings &settings(int trackIndex, int slot, Kind kind)       { return _settings[trackIndex][slot][int(kind)]; }
+
     // MIDI CC number of a track's MOD curve
     int midiCc(int trackIndex) const { return _midiCc[trackIndex]; }
     void setMidiCc(int trackIndex, int cc) { _midiCc[trackIndex] = clamp(cc, 0, 127); }
@@ -138,10 +160,15 @@ public:
     void clearPattern(int trackIndex, int slot);
     void copyPattern(int trackIndex, int src, int dst);
 
+    // projects before Version54: the curves played on the note track's steps. Moves the note sequence's first step to
+    // step 1 of the curves and takes over its length and mux div
+    void convertPattern(int trackIndex, int slot, int firstStep, int length, int muxDiv);
+
     void write(VersionedSerializedWriter &writer) const;
     void read(VersionedSerializedReader &reader);
 
 private:
     std::array<std::array<std::array<Sequence, int(Kind::Last)>, SlotCount>, TrackCount> _sequences;
+    std::array<std::array<std::array<Settings, int(Kind::Last)>, SlotCount>, TrackCount> _settings;
     std::array<uint8_t, TrackCount> _midiCc;
 };

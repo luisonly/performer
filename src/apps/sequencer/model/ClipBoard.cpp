@@ -106,6 +106,7 @@ void ClipBoard::copyPattern(int patternIndex) {
             if (VelModSection::hasTrack(trackIndex)) {
                 for (int kind = 0; kind < int(VelModSection::Kind::Last); ++kind) {
                     pattern.velMod[trackIndex][kind] = _project.velMod().sequence(trackIndex, patternIndex, VelModSection::Kind(kind));
+                    pattern.velModSettings[trackIndex][kind] = _project.velMod().settings(trackIndex, patternIndex, VelModSection::Kind(kind));
                 }
             }
             break;
@@ -229,6 +230,7 @@ void ClipBoard::pastePattern(int patternIndex) const {
                     if (VelModSection::hasTrack(trackIndex)) {
                         for (int kind = 0; kind < int(VelModSection::Kind::Last); ++kind) {
                             _project.velMod().sequence(trackIndex, patternIndex, VelModSection::Kind(kind)) = pattern.velMod[trackIndex][kind];
+                            _project.velMod().settings(trackIndex, patternIndex, VelModSection::Kind(kind)) = pattern.velModSettings[trackIndex][kind];
                         }
                     }
                     break;

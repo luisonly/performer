@@ -1288,6 +1288,22 @@ UNIT_TEST("MuxEngine") {
         expectEqual(mod[2].minLevel(), 0);
         expectEqual(h.project().velMod().sequence(0, 1, VelModSection::Kind::Vel)[2].minLevel(), 50);
 
+        // page + S10: length, page + S12: mux div (step buttons set the value while the quick edit is held)
+        auto quick = [&] (int key, int turns) {
+            h.simulator->wait(400);     // not a double press of page
+            button(h, Key::Page, true);
+            button(h, key, true);
+            for (int i = 0; i < turns; ++i) { h.simulator->rotateEncoder(1); h.simulator->wait(5); }
+            button(h, key, false);
+            button(h, Key::Page, false);
+        };
+        quick(Key::Step9, 2);
+        quick(Key::Step11, 3);
+        expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Vel).length(), 18);
+        expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Vel).muxDiv(), 4);
+        expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Mod).muxDiv(), 1);
+        expectEqual(view(h), 1);
+
         // MOD page, F1 (SHAPE): shape of step 1 from square (0) to saw down (1)
         pressKey(h, Key::Track0);
         expectEqual(view(h), 2);
@@ -3369,6 +3385,164 @@ UNIT_TEST("MuxEngine") {
         for (size_t i = 0; i < steps.size() && i < expected2.size(); ++i) expectEqual(steps[i], expected2[i]);
     }
 
+    // ---- VEL / MOD playheads (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 3 and 4)
+
+    // position (step + fraction) of a curve of track 1 at every tick, and the note step
+    struct VelModRun {
+        std::vector<int> vel, mod, note;
+        std::vector<float> velFraction, modFraction;
+    };
+    auto velModRun = [] (Harness &h, uint32_t until, std::function<void(uint32_t)> observer = nullptr) {
+        VelModRun r;
+        h.simulator->wait(10);
+        h.run(until, [&] (uint32_t tick) {
+            const auto &track = h.trackEngine(0).as<NoteTrackEngine>();
+            r.note.push_back(track.currentStep());
+            r.vel.push_back(track.velModStep(VelModSection::Kind::Vel));
+            r.mod.push_back(track.velModStep(VelModSection::Kind::Mod));
+            r.velFraction.push_back(track.velModFraction(VelModSection::Kind::Vel));
+            r.modFraction.push_back(track.velModFraction(VelModSection::Kind::Mod));
+            if (observer) observer(tick);
+        });
+        h.engine().muxEngine().setStutter(0);
+        return r;
+    };
+    auto velModSetup = [] (Harness &h, int velDiv, int velLength, int modDiv, int modLength) {
+        h.project().clear();
+        h.setupNoteTracks();
+        auto &vel = h.project().velMod().settings(0, 0, VelModSection::Kind::Vel);
+        auto &mod = h.project().velMod().settings(0, 0, VelModSection::Kind::Mod);
+        vel.setMuxDiv(velDiv); vel.setLength(velLength);
+        mod.setMuxDiv(modDiv); mod.setLength(modLength);
+    };
+
+    CASE("vel/mod playhead: VEL div 4 length 4 repeats every 16 notes, MOD length 7 drifts; note mux div has no effect") {
+        Harness &h = harness();
+        for (int noteDiv : { 1, 3 }) {
+            velModSetup(h, 4, 4, 1, 7);
+            h.project().track(0).setMuxDiv(noteDiv);
+            auto r = velModRun(h, 48 * 40);
+            expectTrue(r.vel.size() >= 48 * 40);
+            for (size_t t = 0; t < r.vel.size(); ++t) {
+                expectEqual(r.vel[t], int((t / 192) % 4));
+                expectEqual(r.mod[t], int((t / 48) % 7));
+                expectTrue(std::abs(r.modFraction[t] - (t % 48) / 48.f) < 1e-4f);
+                expectEqual(r.note[t], int((t / (48 * noteDiv)) % 16));
+            }
+        }
+    }
+
+    CASE("vel/mod playhead: track on its own clock: relative to its divisor; mux reset measure restarts the curves") {
+        Harness &h = harness();
+        velModSetup(h, 2, 5, 1, 3);
+        h.project().track(0).setClockSource(Track::ClockSource::Track);
+        h.project().noteSequence(0, 0).setDivisor(24);   // 1/8: 96 ticks
+        auto r = velModRun(h, 96 * 14);
+        for (size_t t = 0; t < r.vel.size(); ++t) {
+            expectEqual(r.vel[t], int((t / 192) % 5));
+            expectEqual(r.mod[t], int((t / 96) % 3));
+        }
+
+        velModSetup(h, 3, 5, 1, 7);
+        h.project().muxSection().setResetMeasure(1);     // 768 ticks
+        r = velModRun(h, 768 * 2 + 100);
+        for (size_t t = 0; t < r.vel.size(); ++t) {
+            expectEqual(r.vel[t], int(((t % 768) / 144) % 5));
+            expectEqual(r.mod[t], int(((t % 768) / 48) % 7));
+        }
+    }
+
+    CASE("vel/mod playhead: a pattern change keeps the position, wrapped to the new length") {
+        Harness &h = harness();
+        velModSetup(h, 1, 16, 1, 16);
+        h.setupNoteTracks(1);
+        h.project().velMod().settings(0, 1, VelModSection::Kind::Mod).setLength(4);
+        auto r = velModRun(h, 48 * 12, [&] (uint32_t tick) {
+            if (tick == 300) h.project().playState().selectPattern(1);
+        });
+        for (size_t t = 0; t < r.vel.size(); ++t) {
+            expectEqual(r.vel[t], int(t / 48));
+            if (t > 320) expectEqual(r.mod[t], int((t / 48 - 4) % 4));   // step 6 -> 2, then on
+        }
+        h.project().playState().selectPattern(0);
+    }
+
+    CASE("vel/mod freeze: held from the first held step to the next new step, still aligned with the notes, clock change included") {
+        Harness &h = harness();
+        for (bool clockChange : { false, true }) {
+            velModSetup(h, 1, 16, 4, 16);
+            // frozen from the middle of step 2 to the middle of a later pulse
+            auto r = velModRun(h, 48 * 20, [&] (uint32_t tick) {
+                if (tick == 110) h.engine().muxEngine().setStutter(1);
+                if (tick == 400) h.engine().muxEngine().setStutter(0);
+                if (clockChange && tick == 200) h.project().muxSection().clockSequence(0).setStep(0, 12);
+            });
+            float held = -1.f;
+            int maxNote = 0;
+            for (size_t t = 0; t < r.vel.size(); ++t) {
+                // VEL (div 1) always plays the note's step
+                expectEqual(r.vel[t], r.note[t]);
+                maxNote = std::max(maxNote, r.note[t]);
+                // steps 0-2 end at 144, the hold starts there
+                if (t >= 144 && t < 400 && !clockChange) {
+                    if (held < 0.f) held = r.modFraction[t];
+                    expectEqual(r.modFraction[t], held);
+                }
+            }
+            expectTrue(maxNote > 4);
+        }
+    }
+
+    CASE("vel/mod loop: every pass of a stutter of 3 repeats the same movement, then continues from the end of the span") {
+        Harness &h = harness();
+        // MOD div 5: its steps don't line up with the loop
+        velModSetup(h, 1, 16, 5, 16);
+        // steps 0-5 at 0-240, loop 3, 4, 5 from 288 (played first at 144-287)
+        auto r = velModRun(h, 48 * 16, [&] (uint32_t tick) {
+            if (tick == 250) h.engine().muxEngine().setStutter(3);
+            if (tick == 600) h.engine().muxEngine().setStutter(0);
+        });
+        for (size_t t = 288; t < 610; ++t) {
+            size_t original = 144 + (t - 288) % 144;
+            if (t >= 624) break;
+            expectEqual(r.vel[t], r.vel[original]);
+            expectEqual(r.mod[t], r.mod[original]);
+            expectEqual(r.modFraction[t], r.modFraction[original]);
+        }
+        // released at 600: the next pulse (624) continues as if the loop had not happened (288 was the next step)
+        for (size_t t = 624; t < r.vel.size() && t < 48 * 16; ++t) {
+            size_t position = 288 + t - 624;
+            expectEqual(r.vel[t], int(position / 48));
+            expectEqual(r.mod[t], int(position / 240));
+            expectTrue(std::abs(r.modFraction[t] - (position % 240) / 240.f) < 1e-4f);
+        }
+    }
+
+    CASE("vel/mod loop: the freeze sequence's repeats end the loop for VEL / MOD too; a linked track follows") {
+        Harness &h = harness();
+        velModSetup(h, 1, 16, 1, 16);
+        h.project().track(1).setLinkTrack(0);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        for (int i = 6; i < 14; ++i) {
+            freeze.setStep(i, true);
+            freeze.setLoop(i, 2);
+            freeze.setRepeats(i, 2);
+        }
+        std::vector<int> linked;
+        auto r = velModRun(h, 48 * 15, [&] (uint32_t) {
+            linked.push_back(h.trackEngine(1).as<NoteTrackEngine>().velModStep(VelModSection::Kind::Vel));
+        });
+        for (size_t t = 0; t < r.vel.size(); ++t) {
+            expectEqual(r.vel[t], r.note[t]);
+            expectEqual(linked[t], r.vel[t]);
+        }
+        // 4, 5, 4, 5, then 6
+        expectEqual(r.vel[48 * 6 + 5], 4);
+        expectEqual(r.vel[48 * 9 + 5], 5);
+        expectEqual(r.vel[48 * 10 + 5], 6);
+        h.project().track(1).setLinkTrack(-1);
+    }
+
     CASE("loop: right after start, the loop holds the steps played so far") {
         Harness &h = harness();
         // stutter 8 before the first step: step 0 holds (nothing to loop yet)... then a loop of 2 once step 1 played
@@ -3850,6 +4024,21 @@ UNIT_TEST("MuxEngine") {
         run = extRun(h, 96 * 4, {});
         expectTrue(run.steps[2].empty());
         expectTrue(run.steps[0].size() >= 8);
+    }
+
+    CASE("mux ext: VEL / MOD of an ext track count the received pulses") {
+        Harness &h = harness();
+        extSetup(h, true, false);
+        h.project().velMod().settings(2, 0, VelModSection::Kind::Vel).setMuxDiv(1);
+        h.project().velMod().settings(2, 0, VelModSection::Kind::Mod).setMuxDiv(3);
+        bool ok = true;
+        extRun(h, 96 * 14, {}, [&] (uint32_t) {
+            const auto &track = h.trackEngine(2).as<NoteTrackEngine>();
+            int step = track.currentStep();
+            ok = ok && track.velModStep(VelModSection::Kind::Vel) == step;
+            ok = ok && track.velModStep(VelModSection::Kind::Mod) == (step < 0 ? -1 : step / 3);
+        });
+        expectTrue(ok);
     }
 
     CASE("mux ext: the received freeze and loop note hold / loop ext tracks only; ext freeze to mux tracks: all") {

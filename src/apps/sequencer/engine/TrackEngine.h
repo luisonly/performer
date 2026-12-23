@@ -128,6 +128,11 @@ public:
     // current pass (1 = first), which is the gate freeze hit of every looped step
     bool muxMultiLoop() const { return _loop.active && _loop.length >= 2; }
     int muxLoopPass() const { return _loop.pass; }
+    // the loop of this track, or of the track it links to: position in the loop (0 = first step of a pass) and steps
+    // from the loop's first step to the newest step of the history
+    bool muxLoopActive() const { return loopTrack()._loop.active; }
+    int muxLoopPosition() const { return loopTrack()._loop.pos; }
+    int muxLoopHistoryAge() const { const auto &loop = loopTrack()._loop; return loop.historyCount - 1 - loop.start; }
     bool mute() const { return _trackState.mute(); }
     bool fill() const { return _trackState.fill(); }
     int fillAmount() const { return _trackState.fillAmount(); }
@@ -195,6 +200,10 @@ protected:
     int muxLoopLength() const;
 
     MuxLoop _loop;
+
+    const TrackEngine &loopTrack() const {
+        return _linkedTrackEngine && _linkedTrackEngine->linkData() ? _linkedTrackEngine->loopTrack() : *this;
+    }
 
     // ticks since the last mux step and current interval (in engine ticks)
     uint32_t _muxCounter = 0;

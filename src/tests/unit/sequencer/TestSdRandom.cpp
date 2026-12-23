@@ -96,6 +96,11 @@ UNIT_TEST("SdRandom") {
             step.setGate(i % 16);
         }
 
+        auto &velSettings = project.velMod().settings(0, 0, VelModSection::Kind::Vel);
+        velSettings.setLength(12);
+        velSettings.setMuxDiv(3);
+        project.velMod().settings(0, 0, VelModSection::Kind::Mod).setLength(7);
+
         // copies of everything before
         const auto noteBefore = note;
         const auto curveBefore = curve;
@@ -124,14 +129,20 @@ UNIT_TEST("SdRandom") {
         expectEqual(note.firstStep(), 4);
         expectEqual(note.lastStep(), 11);
 
-        // VEL / MOD: changed in the active range only, min <= max, VEL >= 1
+        expectEqual(velSettings.length(), 12);
+        expectEqual(velSettings.muxDiv(), 3);
+
+        // VEL / MOD: changed inside their length only, min <= max, VEL >= 1
         const auto &vel = project.velMod().sequence(0, 0, VelModSection::Kind::Vel);
         const auto &mod = project.velMod().sequence(0, 0, VelModSection::Kind::Mod);
         expectFalse(sameVelMod(vel, velBefore));
         expectFalse(sameVelMod(mod, modBefore));
         for (int i = 0; i < CONFIG_STEP_COUNT; ++i) {
-            if (i < 4 || i > 11) {
+            // VEL / MOD: over their own length
+            if (i >= 12) {
                 expectEqual(vel[i].raw(), velBefore[i].raw());
+            }
+            if (i >= 7) {
                 expectEqual(mod[i].raw(), modBefore[i].raw());
             }
             expectTrue(VelModSection::minValue(VelModSection::Kind::Vel, vel[i]) <= VelModSection::maxValue(VelModSection::Kind::Vel, vel[i]));

@@ -101,8 +101,8 @@ static float evalStepNote(const NoteSequence::Step &step, int probabilityBias, c
 }
 
 void NoteTrackEngine::reset() {
-    _velModTick = 0;
-    _velModHold = false;
+    restartVelMod();
+    _velMod.historyCount = 0;
     _freeRelativeTick = 0;
     _currentStageRepeat = 1;
     _freezeHit = 0;
@@ -135,8 +135,7 @@ void NoteTrackEngine::releaseGates() {
 }
 
 void NoteTrackEngine::restart() {
-    _velModTick = 0;
-    _velModHold = false;
+    restartVelMod();
     _freeRelativeTick = 0;
     _currentStageRepeat = 1;
     _freezeHit = 0;
@@ -153,14 +152,13 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
     const auto &sequence = *_sequence;
     const auto *linkData = _linkedTrackEngine ? _linkedTrackEngine->linkData() : nullptr;
 
-    // VEL / MOD: a new step starts its curves from the beginning
-    bool velModRestart = false;
-    uint32_t velModInterval = _velModInterval;
+    VelModEvent velModEvent = VelModEvent::None;
+    uint32_t velModDivisor = 1;     // track step in ticks, when not clocked by the mux section
 
     if (linkData) {
         _linkData = *linkData;
         _sequenceState = *linkData->sequenceState;
-        velModInterval = linkData->divisor;
+        velModDivisor = linkData->divisor;
 
         if (linkData->relativeTick % linkData->divisor == 0) {
             int abstoluteStep = int(linkData->relativeTick / linkData->divisor);
@@ -188,8 +186,12 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
             triggerStep(tick, linkData->divisor, false, hold);
             _gateMuted = false;
             _linkedLastStep = position;
-            velModRestart = !hold;
-            _velModHold = hold;
+            if (frozen && muxLoopActive()) {
+                velModEvent = !_linkedTrackEngine->muxMultiLoop() ? VelModEvent::Hold :
+                              muxLoopPosition() == 0 ? VelModEvent::LoopStart : VelModEvent::LoopStep;
+            } else {
+                velModEvent = hold ? VelModEvent::Hold : VelModEvent::Advance;
+            }
         }
     } else if (usesMuxClock()) {
         // clocked by the mux section: step interval = clock value * 8 * mux div, recomputed every tick
@@ -210,10 +212,6 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
 
         // a step with gate freeze NF ignores freeze: the track advances as if not frozen
         bool hold = frozen && loopStep == LoopStep::None && _sequenceState.step() >= 0 && !isNoFreeze(_sequenceState.step());
-        velModInterval = interval;
-        // VEL / MOD hold for the whole freeze (muxStep only reports Hold on the mux pulses), but follow the steps of a
-        // loop of 2+
-        _velModHold = muxFrozen() && !muxMultiLoop() && _sequenceState.step() >= 0 && !isNoFreeze(_sequenceState.step());
 
         if (loopStep == LoopStep::Play) {
             // loop of 2+: the looped step plays in full; gate freeze filters it by pass (hit = pass), NF plays every pass
@@ -222,14 +220,16 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
             _gateMuted = !isNoFreeze(step) && !NoteSequence::gateFreezePlays(gateFreezeMode(step), _loop.pass);
             triggerStep(tick, interval);
             _gateMuted = false;
-            velModRestart = true;
+            velModEvent = _loop.pos == 0 ? VelModEvent::LoopStart : VelModEvent::LoopStep;
         } else if (loopStep == LoopStep::Hold) {
+            velModEvent = VelModEvent::Hold;
             // a loop shortened to 1 step: held like the classic freeze, hit = pass
             _freezeHit = _loop.pass;
             if (NoteSequence::gateFreezePlays(gateFreezeMode(_sequenceState.step()), _freezeHit)) {
                 triggerStep(tick, interval, false, true);
             }
         } else if (hold) {
+            velModEvent = VelModEvent::Hold;
             // freeze: position stays put, CV holds, the held step's gate is retriggered on the hits gate freeze lets through
             _freezeHit = std::min(_freezeHit + 1, 0xffff);
             if (NoteSequence::gateFreezePlays(gateFreezeMode(_sequenceState.step()), _freezeHit)) {
@@ -255,7 +255,7 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
             triggerStep(tick, interval);
             _gateMuted = false;
             _currentStageRepeat = isLastStageStep ? 1 : _currentStageRepeat + 1;
-            velModRestart = true;
+            velModEvent = VelModEvent::Advance;
         }
 
         _linkData.divisor = interval;
@@ -264,8 +264,7 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
     } else {
         uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
         uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
-        velModInterval = divisor;
-        _velModHold = false;
+        velModDivisor = divisor;
         uint32_t relativeTick = resetDivisor == 0 ? tick : tick % resetDivisor;
 
         if (int(_model.project().stepsToStop()) != 0 && int(relativeTick / divisor) == int(_model.project().stepsToStop())) {
@@ -290,7 +289,7 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
                     recordStep(tick+1, divisor);
                 }
                 triggerStep(tick, divisor);
-                velModRestart = true;
+                velModEvent = VelModEvent::Advance;
 
                 const auto &step = sequence.step(_sequenceState.step());
                 if (step.gateOffset()<0) {
@@ -322,7 +321,7 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
                 recordStep(tick, divisor);
                 const auto &step = sequence.step(_sequenceState.step());
                 bool isLastStageStep = ((int) (step.stageRepeats()+1) - (int) _currentStageRepeat) <= 0;
-                velModRestart = true;
+                velModEvent = VelModEvent::Advance;
 
                 if (step.gateOffset() >= 0) {
                     triggerStep(tick, divisor);
@@ -355,7 +354,7 @@ TrackEngine::TickResult NoteTrackEngine::tick(uint32_t tick) {
     }
 
     // before the gates: a note on takes the VEL value of this tick
-    updateVelMod(velModRestart, velModInterval);
+    updateVelMod(velModEvent, velModDivisor);
 
     auto &midiOutputEngine = _engine.midiOutputEngine();
 
@@ -623,30 +622,136 @@ NoteSequence::GateFreezeMode NoteTrackEngine::gateFreezeMode(int sequenceStep) c
     return sequence.step(stepIndex).gateFreeze();
 }
 
-void NoteTrackEngine::updateVelMod(bool restart, uint32_t interval) {
+int NoteTrackEngine::velModDiv(int kind) const {
+    return _model.project().velMod().settings(_track.trackIndex(), pattern(), VelModSection::Kind(kind)).muxDiv();
+}
+
+float NoteTrackEngine::velModFraction(int kind, int muxDiv) const {
+    // a late pulse doesn't run over the end of the curve
+    return std::min(0.9999f, float(_velMod.heads[kind].ticks) / (_velModPeriod * muxDiv));
+}
+
+void NoteTrackEngine::advanceVelMod(bool internal, bool pulse) {
+    for (int kind = 0; kind < int(VelModSection::Kind::Last); ++kind) {
+        auto &head = _velMod.heads[kind];
+        int muxDiv = velModDiv(kind);
+        if (head.ticks < 0xffff) {
+            ++head.ticks;
+        }
+        bool next;
+        if (internal) {
+            next = head.pulses > 0 || head.ticks >= _velModPeriod * muxDiv;
+        } else {
+            head.pulses += pulse ? 1 : 0;
+            next = head.pulses >= muxDiv;
+        }
+        if (next) {
+            ++head.step;    // wrapped to the length in updateVelMod()
+            head.ticks = 0;
+            head.pulses = 0;
+        }
+    }
+}
+
+// The track holds its step or starts a loop on this tick: a curve step ending on this tick too has to end on the tick
+// the track moves on, also when the clock speed changes in the meantime.
+void NoteTrackEngine::endHeldVelModSteps(bool internal) {
+    if (internal) {
+        for (int kind = 0; kind < int(VelModSection::Kind::Last); ++kind) {
+            auto &head = _velMod.heads[kind];
+            if (uint32_t(head.ticks) + 1 >= _velModPeriod * velModDiv(kind)) {
+                head.pulses = 1;
+            }
+        }
+    }
+}
+
+void NoteTrackEngine::updateVelMod(VelModEvent event, uint32_t trackDivisor) {
     int trackIndex = _track.trackIndex();
     if (!VelModSection::hasTrack(trackIndex)) {
         return;
     }
 
-    // ticks into the step; stops while frozen (the curves hold, like a Curve track under freeze)
-    _velModInterval = std::max(interval, uint32_t(1));
-    if (restart) {
-        _velModTick = 0;
-    } else if (!_velModHold && _velModTick < _velModInterval) {
-        ++_velModTick;
+    const auto &muxEngine = _engine.muxEngine();
+    bool mux = usesMuxClock();
+    bool remote = usesRemoteMux();
+    bool internal = mux && !remote;
+    // received pulses, or the steps of a track on its own clock
+    bool pulse = remote ? muxEngine.remotePulse() : event != VelModEvent::None;
+    _velModPeriod = std::max(uint32_t(1), mux ? muxEngine.interval(1, remote) : trackDivisor);
+
+    auto &state = _velMod;
+
+    if (!state.started) {
+        // the first step of the track starts the curves
+        if (event == VelModEvent::None) {
+            return;
+        }
+        state.started = true;
+        state.heads = VelModHeads();
+    } else {
+        switch (event) {
+        case VelModEvent::Hold:
+            if (!state.hold) {
+                endHeldVelModSteps(internal);
+                state.hold = true;
+            }
+            break;
+        case VelModEvent::LoopStart:
+            if (!state.looping) {
+                if (!state.hold) {
+                    endHeldVelModSteps(internal);
+                }
+                state.returnHeads = state.heads;
+                state.looping = true;
+            }
+            state.hold = false;
+            if (state.historyCount > 0) {
+                state.heads = state.history[clamp(state.historyCount - 1 - muxLoopHistoryAge(), 0, state.historyCount - 1)];
+            }
+            break;
+        case VelModEvent::Advance:
+            if (state.looping) {
+                state.heads = state.returnHeads;
+                state.looping = false;
+            }
+            state.hold = false;
+            advanceVelMod(internal, pulse);
+            break;
+        case VelModEvent::LoopStep:
+            state.hold = false;
+            advanceVelMod(internal, pulse);
+            break;
+        case VelModEvent::None:
+            if (!state.hold) {
+                advanceVelMod(internal, pulse);
+            }
+            break;
+        }
     }
 
-    // the step the track plays (rotation applied), of the pattern it plays (snapshot included)
-    if (_currentStep < 0 || _currentStep >= CONFIG_STEP_COUNT) {
-        return;
-    }
-    float fraction = float(_velModTick) / _velModInterval;
     const auto &velMod = _model.project().velMod();
     int slot = pattern();
-    int velocity = VelModSection::midiValue(VelModSection::Kind::Vel, velMod.sequence(trackIndex, slot, VelModSection::Kind::Vel)[_currentStep], fraction);
-    int mod = VelModSection::midiValue(VelModSection::Kind::Mod, velMod.sequence(trackIndex, slot, VelModSection::Kind::Mod)[_currentStep], fraction);
-    _engine.midiOutputEngine().sendVelMod(trackIndex, velocity, mod);
+    int values[int(VelModSection::Kind::Last)];
+    for (int i = 0; i < int(VelModSection::Kind::Last); ++i) {
+        auto kind = VelModSection::Kind(i);
+        auto &head = state.heads[i];
+        const auto &settings = velMod.settings(trackIndex, slot, kind);
+        // also keeps the position within the length of a new pattern
+        head.step %= settings.length();
+        values[i] = VelModSection::midiValue(kind, velMod.sequence(trackIndex, slot, kind)[head.step], velModFraction(i, settings.muxDiv()));
+    }
+
+    if (event == VelModEvent::Advance) {
+        // same steps as the loop history of the track (TrackEngine::muxLoopPush)
+        if (state.historyCount == LoopHistorySize) {
+            std::move(state.history.begin() + 1, state.history.end(), state.history.begin());
+            --state.historyCount;
+        }
+        state.history[state.historyCount++] = state.heads;
+    }
+
+    _engine.midiOutputEngine().sendVelMod(trackIndex, values[int(VelModSection::Kind::Vel)], values[int(VelModSection::Kind::Mod)]);
 }
 
 void NoteTrackEngine::triggerStep(uint32_t tick, uint32_t divisor) {

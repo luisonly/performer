@@ -3,6 +3,7 @@
 #include "BasePage.h"
 
 #include "ui/StepSelection.h"
+#include "ui/model/VelModListModel.h"
 
 #include "model/VelModSection.h"
 
@@ -13,6 +14,7 @@
 // Step editor of the VEL / MOD curves of note tracks 1-4 (doc/NOTE_RANGE_RANDOM_VEL_MOD_SPEC.md part 2).
 // Reached from the note step page by pressing the selected track's button again (Note -> VEL -> MOD -> Note).
 // Works like the curve track step page: F1 shape, F2 min, F3 max, values shown as MIDI values.
+// Page + S10 edits the curve's length, page + S12 its mux div (the keys of last step and divisor on the curve page).
 class VelModEditPage : public BasePage {
 public:
     VelModEditPage(PageManager &manager, PageContext &context);
@@ -42,6 +44,10 @@ private:
     static const int StepCount = 16;
 
     VelModSection::Sequence &sequence();
+    VelModSection::Settings &settings();
+    // step the shown curve plays, -1 if none
+    int playingStep() const;
+    void quickEdit(int index);
     int stepOffset() const { return _project.selectedNoteSequence().section() * StepCount; }
 
     void drawDetail(Canvas &canvas, const VelModSection::Step &step);
@@ -62,6 +68,8 @@ private:
     uint32_t _showDetailTicks = 0;
 
     StepSelection<CONFIG_STEP_COUNT> _stepSelection;
+
+    VelModListModel _listModel;
 
     Container<VelModSequenceBuilder> _builderContainer;
 };

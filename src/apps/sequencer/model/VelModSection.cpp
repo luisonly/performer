@@ -73,12 +73,8 @@ float VelModSection::value(Kind kind, const Step &step, float fraction) {
 }
 
 void VelModSection::clear() {
-    for (auto &track : _sequences) {
-        for (auto &slot : track) {
-            for (int kind = 0; kind < int(Kind::Last); ++kind) {
-                clearSequence(slot[kind], Kind(kind));
-            }
-        }
+    for (int slot = 0; slot < SlotCount; ++slot) {
+        clearPattern(slot);
     }
     _midiCc.fill(DefaultMidiCc);
 }
@@ -98,12 +94,24 @@ void VelModSection::clearPattern(int slot) {
 void VelModSection::clearPattern(int trackIndex, int slot) {
     for (int kind = 0; kind < int(Kind::Last); ++kind) {
         clearSequence(_sequences[trackIndex][slot][kind], Kind(kind));
+        _settings[trackIndex][slot][kind].clear();
+    }
+}
+
+void VelModSection::convertPattern(int trackIndex, int slot, int firstStep, int length, int muxDiv) {
+    for (int kind = 0; kind < int(Kind::Last); ++kind) {
+        auto &sequence = _sequences[trackIndex][slot][kind];
+        std::rotate(sequence.begin(), sequence.begin() + clamp(firstStep, 0, CONFIG_STEP_COUNT - 1), sequence.end());
+        auto &settings = _settings[trackIndex][slot][kind];
+        settings.setLength(length);
+        settings.setMuxDiv(muxDiv);
     }
 }
 
 void VelModSection::copyPattern(int trackIndex, int src, int dst) {
     if (hasTrack(trackIndex) && src != dst) {
         _sequences[trackIndex][dst] = _sequences[trackIndex][src];
+        _settings[trackIndex][dst] = _settings[trackIndex][src];
     }
 }
 
@@ -119,6 +127,14 @@ void VelModSection::write(VersionedSerializedWriter &writer) const {
     }
     for (auto cc : _midiCc) {
         writer.write(cc);
+    }
+    for (const auto &track : _settings) {
+        for (const auto &slot : track) {
+            for (const auto &settings : slot) {
+                writer.write(uint8_t(settings.muxDiv()));
+                writer.write(uint8_t(settings.length()));
+            }
+        }
     }
 }
 
@@ -143,5 +159,19 @@ void VelModSection::read(VersionedSerializedReader &reader) {
         uint8_t cc = DefaultMidiCc;
         reader.read(cc);
         setMidiCc(trackIndex, cc);
+    }
+    // added in Version54, older projects: Project::read converts them from the note tracks (convertPattern)
+    if (reader.dataVersion() >= ProjectVersion::Version54) {
+        for (auto &track : _settings) {
+            for (auto &slot : track) {
+                for (auto &settings : slot) {
+                    uint8_t muxDiv = 1, length = 16;
+                    reader.read(muxDiv);
+                    reader.read(length);
+                    settings.setMuxDiv(muxDiv);
+                    settings.setLength(length);
+                }
+            }
+        }
     }
 }
