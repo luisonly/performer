@@ -110,11 +110,17 @@ public:
         int length() const { return _length; }
         void setLength(int length) { _length = clamp(length, 1, CONFIG_STEP_COUNT); }
 
+        // glide of the curve's value towards the shape (doc/VEL_MOD_FLAT_SMOOTH_SPEC.md, 2): 0 = off, 1-100 % like the
+        // tracks' Slide Time
+        int smooth() const { return _smooth; }
+        void setSmooth(int smooth) { _smooth = clamp(smooth, 0, 100); }
+
         void clear() { *this = Settings(); }
 
     private:
         uint8_t _muxDiv = 1;
         uint8_t _length = 16;
+        uint8_t _smooth = 0;
     };
 
     static int minValue(Kind kind, const Step &step) { return levelToValue(kind, step.minLevel()); }

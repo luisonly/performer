@@ -29,7 +29,7 @@ static const ContextMenuModel::Item contextMenuItems[] = {
 static const VelModListModel::Item quickEditItems[8] = {
     VelModListModel::Item::Last,
     VelModListModel::Item::Length,
-    VelModListModel::Item::Last,
+    VelModListModel::Item::Smooth,
     VelModListModel::Item::MuxDiv,
     VelModListModel::Item::Last,
     VelModListModel::Item::Last,

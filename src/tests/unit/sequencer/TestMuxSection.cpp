@@ -882,6 +882,50 @@ UNIT_TEST("MuxSection") {
         expectTrue(std::string(VM::shapeName(saved.shape())) == "FLAT");
     }
 
+    CASE("vel/mod: version 57 block loads square steps as flat with the same values, smooth off, next data in place") {
+        using VM = VelModSection;
+        std::vector<uint8_t> buffer(64 * 1024);
+        MemoryWriter memoryWriter(buffer.data(), buffer.size());
+        VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Version57);
+        // the layout of versions 54-57: steps, CC numbers, mux div and length
+        for (int i = 0; i < VM::TrackCount * VM::SlotCount * 2 * CONFIG_STEP_COUNT; ++i) {
+            writer.write(uint16_t((0 << 13) | ((i % 64) << 7) | ((i * 7) % 128)));
+        }
+        for (int i = 0; i < VM::TrackCount; ++i) writer.write(uint8_t(20 + i));
+        for (int i = 0; i < VM::TrackCount * VM::SlotCount * 2; ++i) {
+            writer.write(uint8_t(1 + i % 16));
+            writer.write(uint8_t(1 + i % 64));
+        }
+        writer.write(uint8_t(0xa5));
+
+        MemoryReader memoryReader(buffer.data(), buffer.size());
+        VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+        static VM section;
+        for (int kind = 0; kind < 2; ++kind) section.settings(1, 2, VM::Kind(kind)).setSmooth(77);
+        section.read(reader);
+        int step = 0, curve = 0;
+        for (int track = 0; track < VM::TrackCount; ++track) {
+            for (int slot = 0; slot < VM::SlotCount; ++slot) {
+                for (int kind = 0; kind < 2; ++kind, ++curve) {
+                    for (const auto &s : section.sequence(track, slot, VM::Kind(kind))) {
+                        expectEqual(s.shape(), int(VM::Flat));
+                        expectEqual(s.minLevel(), step % 64);
+                        expectEqual(s.maxValue(), (step * 7) % 128);
+                        ++step;
+                    }
+                    const auto &settings = section.settings(track, slot, VM::Kind(kind));
+                    expectEqual(settings.muxDiv(), 1 + curve % 16);
+                    expectEqual(settings.length(), 1 + curve % 64);
+                    expectEqual(settings.smooth(), 0);
+                }
+            }
+        }
+        expectEqual(section.midiCc(3), 23);
+        uint8_t next = 0;
+        reader.read(next);
+        expectEqual(int(next), 0xa5);
+    }
+
     CASE("vel/mod: steps before version 53 convert to the nearest of the five shapes") {
         using VM = VelModSection;
         // position of the 16 old shapes in the curve function table
@@ -925,6 +969,10 @@ UNIT_TEST("MuxSection") {
         vel.setMuxDiv(0); vel.setLength(0);
         expectEqual(vel.muxDiv(), 1);
         expectEqual(vel.length(), 1);
+        vel.setSmooth(101);
+        expectEqual(vel.smooth(), 100);
+        vel.setSmooth(-1);
+        expectEqual(vel.smooth(), 0);
 
         for (int i = 0; i < CONFIG_STEP_COUNT; ++i) section.sequence(1, 4, VM::Kind::Mod)[i].setMaxValue(i);
         section.convertPattern(1, 4, 5, 12, 3);
@@ -947,6 +995,7 @@ UNIT_TEST("MuxSection") {
         a.velMod().setMidiCc(1, 74);
         a.velMod().settings(2, 7, VM::Kind::Mod).setMuxDiv(5);
         a.velMod().settings(2, 7, VM::Kind::Mod).setLength(37);
+        a.velMod().settings(2, 7, VM::Kind::Mod).setSmooth(45);
 
         std::vector<uint8_t> buffer(1024 * 1024);
         MemoryWriter memoryWriter(buffer.data(), buffer.size());
@@ -965,6 +1014,8 @@ UNIT_TEST("MuxSection") {
         expectEqual(b.velMod().settings(2, 7, VM::Kind::Mod).muxDiv(), 5);
         expectEqual(b.velMod().settings(2, 7, VM::Kind::Mod).length(), 37);
         expectEqual(b.velMod().settings(2, 7, VM::Kind::Vel).length(), 16);
+        expectEqual(b.velMod().settings(2, 7, VM::Kind::Mod).smooth(), 45);
+        expectEqual(b.velMod().settings(2, 7, VM::Kind::Vel).smooth(), 0);
 
         // clear pattern resets VEL / MOD of that pattern only
         b.clearPattern(3);
@@ -984,9 +1035,11 @@ UNIT_TEST("MuxSection") {
         static std::unique_ptr<ClipBoard> clipBoard(new ClipBoard(a));
         a.velMod().sequence(3, 0, VM::Kind::Mod)[10].setMinLevel(33);
         a.velMod().settings(3, 0, VM::Kind::Mod).setLength(9);
+        a.velMod().settings(3, 0, VM::Kind::Mod).setSmooth(30);
         clipBoard->copyPattern(0);
         clipBoard->pastePattern(6);
         expectEqual(a.velMod().settings(3, 6, VM::Kind::Mod).length(), 9);
+        expectEqual(a.velMod().settings(3, 6, VM::Kind::Mod).smooth(), 30);
         expectEqual(a.velMod().sequence(3, 6, VM::Kind::Mod)[10].minLevel(), 33);
         expectEqual(a.velMod().sequence(1, 6, VM::Kind::Vel)[2].maxValue(), 20);
         expectTrue(sizeof(ClipBoard) < sizeof(Track) + 64);

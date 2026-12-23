@@ -14,7 +14,8 @@
 // Step editor of the VEL / MOD curves of note tracks 1-4 (doc/NOTE_RANGE_RANDOM_VEL_MOD_SPEC.md part 2).
 // Reached from the note step page by pressing the selected track's button again (Note -> VEL -> MOD -> Note).
 // Works like the curve track step page: F1 shape, F2 min, F3 max, values shown as MIDI values.
-// Page + S10 edits the curve's length, page + S12 its mux div (the keys of last step and divisor on the curve page).
+// Page + S10 edits the curve's length, page + S12 its mux div (the keys of last step and divisor on the curve page),
+// page + S11 its smoothing.
 class VelModEditPage : public BasePage {
 public:
     VelModEditPage(PageManager &manager, PageContext &context);

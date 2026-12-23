@@ -170,6 +170,9 @@ enum ProjectVersion {
     // added MuxMidiConfig repeat notes, MuxSection::freezeClockRun
     Version57 = 57,
 
+    // added VelModSection smooth per curve and pattern
+    Version58 = 58,
+
 
     // automatically derive latest version
     Last,

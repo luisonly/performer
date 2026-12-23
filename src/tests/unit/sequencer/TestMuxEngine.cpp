@@ -1288,7 +1288,7 @@ UNIT_TEST("MuxEngine") {
         expectEqual(mod[2].minLevel(), 0);
         expectEqual(h.project().velMod().sequence(0, 1, VelModSection::Kind::Vel)[2].minLevel(), 50);
 
-        // page + S10: length, page + S12: mux div (step buttons set the value while the quick edit is held)
+        // page + S10: length, page + S12: mux div, page + S11: smooth (step buttons set the value while the quick edit is held)
         auto quick = [&] (int key, int turns) {
             h.simulator->wait(400);     // not a double press of page
             button(h, Key::Page, true);
@@ -1299,9 +1299,12 @@ UNIT_TEST("MuxEngine") {
         };
         quick(Key::Step9, 2);
         quick(Key::Step11, 3);
+        quick(Key::Step10, 3);      // smooth: 1 % per detent, 5 % with shift
         expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Vel).length(), 18);
         expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Vel).muxDiv(), 4);
         expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Mod).muxDiv(), 1);
+        expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Vel).smooth(), 3);
+        expectEqual(h.project().velMod().settings(0, 0, VelModSection::Kind::Mod).smooth(), 0);
         expectEqual(view(h), 1);
 
         // MOD page, F1 (SHAPE): shape of step 1 from flat (0) to saw down (1)

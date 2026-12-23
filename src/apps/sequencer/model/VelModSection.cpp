@@ -133,6 +133,7 @@ void VelModSection::write(VersionedSerializedWriter &writer) const {
             for (const auto &settings : slot) {
                 writer.write(uint8_t(settings.muxDiv()));
                 writer.write(uint8_t(settings.length()));
+                writer.write(uint8_t(settings.smooth()));
             }
         }
     }
@@ -160,16 +161,25 @@ void VelModSection::read(VersionedSerializedReader &reader) {
         reader.read(cc);
         setMidiCc(trackIndex, cc);
     }
+    for (auto &track : _settings) {
+        for (auto &slot : track) {
+            for (auto &settings : slot) {
+                settings.clear();
+            }
+        }
+    }
     // added in Version54, older projects: Project::read converts them from the note tracks (convertPattern)
     if (reader.dataVersion() >= ProjectVersion::Version54) {
         for (auto &track : _settings) {
             for (auto &slot : track) {
                 for (auto &settings : slot) {
-                    uint8_t muxDiv = 1, length = 16;
+                    uint8_t muxDiv = 1, length = 16, smooth = 0;
                     reader.read(muxDiv);
                     reader.read(length);
+                    reader.read(smooth, ProjectVersion::Version58);
                     settings.setMuxDiv(muxDiv);
                     settings.setLength(length);
+                    settings.setSmooth(smooth);
                 }
             }
         }
