@@ -184,6 +184,7 @@ void MuxMidiConfig::clear() {
     _inLoopBaseNote = DefaultLoopBaseNote;
     _extMuxIn = false;
     _extFreezeToMux = false;
+    _outSource = OutSource::Auto;
     clearOcta();
 }
 
@@ -220,6 +221,7 @@ void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(_inLoopBaseNote);
     writer.write(_extMuxIn);
     writer.write(_extFreezeToMux);
+    writer.write(_outSource);
 }
 
 void MuxMidiConfig::read(VersionedSerializedReader &reader) {
@@ -268,6 +270,13 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     } else {
         _extMuxIn = false;
         _extFreezeToMux = false;
+    }
+    // out source added in Version56, older projects keep sending what they sent (a mux slave: nothing)
+    if (reader.dataVersion() >= ProjectVersion::Version56) {
+        reader.read(_outSource);
+        setOutSource(_outSource);
+    } else {
+        _outSource = OutSource::Internal;
     }
 
     // sanitize

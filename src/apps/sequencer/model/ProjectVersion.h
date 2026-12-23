@@ -164,6 +164,9 @@ enum ProjectVersion {
     // added SdRandomOptions
     Version55 = 55,
 
+    // added MuxMidiConfig::outSource
+    Version56 = 56,
+
 
     // automatically derive latest version
     Last,

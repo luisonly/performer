@@ -25,6 +25,10 @@ class Engine;
 // clock pulse every clockValue * 8 ticks (mux div 1), reset before the clock pulse of a mux reset,
 // freeze held while frozen. Clock and reset notes are released after half a pulse interval.
 //
+// Mux MIDI mirror (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 6): instead of the own mux section, the received control and loop
+// notes are passed on with the unit's own send settings, one message for one, in order and as soon as received (see
+// MuxMidiConfig::sendsMirror). Notes still on are released on transport stop and when the clock notes stop arriving.
+//
 // MuxSlave clock mode (doc/MUX_MIDI_SYNC_SPEC.md, 4): the local clock speed and freeze sequences are bypassed,
 // the received control notes drive the mux following tracks: each clock note is one pulse (applied on the next
 // local engine tick), a reset note restarts the tracks, the freeze note holds freeze. The pulse interval used
@@ -184,12 +188,19 @@ private:
     void tickClockSequenceHeld(uint32_t tick);
 
     // mux midi out
-    bool sendEnabled() const;
+    bool sendEnabled() const { return _model.project().muxSection().midi().sendsInternal(remote()); }
     void tickMidi(bool muxReset);
     void noteOn(MuxMidiConfig::Control control);
     void noteOff(MuxMidiConfig::Control control);
     void allNotesOff();
     void send(uint8_t ports, const MidiMessage &message);
+
+    // mux midi mirror
+    void updateMirror();
+    void mirrorControl(MuxMidiConfig::Control control, bool on);
+    void mirrorLoopNote(int length, bool on);
+    void mirrorHeldFreeze();
+    bool _mirroring = false;
 
     // MuxSlave
     bool tickRemote(uint32_t tick);
@@ -284,6 +295,7 @@ private:
         uint8_t ports = 0;  // 0 = not sounding
         uint8_t channel = 0;
         uint8_t note = 0;
+        uint8_t loopLength = 0;    // loop length note only
         uint32_t offCountdown = 0; // ticks until note off (clock / reset), 0 = held (freeze)
     };
     SoundingNote _sounding[MuxMidiConfig::ControlCount];

@@ -1292,6 +1292,51 @@ UNIT_TEST("MuxSection") {
         project.clear();
     }
 
+    CASE("mux out source: default Auto, version 55 loads Internal, USB echo conflict") {
+        MuxMidiConfig midi;
+        midi.clear();
+        expectTrue(midi.outSource() == MuxMidiConfig::OutSource::Auto);
+        expectTrue(midi.sendsInternal(false) && !midi.sendsMirror(false));
+        expectTrue(!midi.sendsInternal(true) && midi.sendsMirror(true));
+        midi.setOutSource(MuxMidiConfig::OutSource::ExtMirror);
+        expectTrue(!midi.sendsInternal(false) && !midi.sendsMirror(false) && midi.sendsMirror(true));
+        midi.setExtMuxIn(true);
+        expectTrue(midi.sendsMirror(false));
+        midi.setSendEnabled(false);
+        expectTrue(!midi.sendsMirror(false) && !midi.sendsMirror(true));
+        midi.setSendEnabled(true);
+
+        for (bool latest : { true, false }) {
+            std::vector<uint8_t> buffer(1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            auto version = latest ? ProjectVersion::Latest : ProjectVersion::Version55;
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+            midi.write(writer);
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
+            MuxMidiConfig b;
+            b.clear();
+            b.read(reader);
+            expectTrue(b.outSource() == (latest ? MuxMidiConfig::OutSource::ExtMirror : MuxMidiConfig::OutSource::Internal));
+            expectTrue(b.extMuxIn());
+        }
+
+        // same channel: DIN in and out are separate jacks, USB is not
+        auto &project = projectARef();
+        project.clear();
+        project.clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        project.muxSection().midi().setInPort(MuxMidiConfig::Port::Usb);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        project.muxSection().midi().setOutPort(MuxMidiConfig::Port::Both);
+        auto report = MuxMidiListModel::conflicts(project);
+        expectEqual(report.count, 1);
+        expectEqual((const char *)report.first, "Mirror");
+        project.muxSection().midi().setOutChannel(3);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        project.clear();
+    }
+
     CASE("route target Mux Div: per track, defaults 1 / 4, inverted range kept, round trip") {
         Routing::Route route;
         route.setTarget(Routing::Target::MuxDiv);

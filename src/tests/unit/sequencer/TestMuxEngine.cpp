@@ -4144,6 +4144,143 @@ UNIT_TEST("MuxEngine") {
         h.project().clockSetup().setClockOutputSource(ClockSetup::ClockOutputSource::Mux);
     }
 
+    // note messages sent on a port: (on, channel, note), in order
+    auto sentNotes = [] (const Harness &h, int port) {
+        std::vector<std::vector<int>> result;
+        for (const auto &e : h.midi.events) {
+            if (e.port == port && (e.message.isNoteOn() || e.message.isNoteOff())) {
+                bool on = e.message.isNoteOn() && e.message.velocity() > 0;
+                result.push_back({ on ? 1 : 0, e.message.channel(), e.message.note() });
+            }
+        }
+        return result;
+    };
+
+    CASE("mux mirror: a MuxSlave passes every received note on, in order, with its own port, channel and notes") {
+        Harness &h = midiHarness();
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        freeze.setLastStep(63);
+        for (int s : { 4, 5 }) { freeze.setStep(s, true); freeze.setLoop(s, 3); }
+        for (int s : { 8, 9 }) freeze.setStep(s, true);
+        h.project().muxSection().setResetMeasure(1);
+        h.run(48 * 20, [] (uint32_t) {});
+        auto feed = h.midi.events;
+        std::vector<std::vector<int>> expected;
+        for (const auto &e : feed) {
+            if (!e.message.isNoteOn() && !e.message.isNoteOff()) continue;
+            int note = e.message.note();
+            expected.push_back({ e.message.isNoteOn() && e.message.velocity() > 0 ? 1 : 0, 2, note >= 24 ? note - 24 + 60 : note - 13 + 40 });
+        }
+
+        auto &midi = h.project().muxSection().midi();
+        midi.setOutPort(MuxMidiConfig::Port::Usb);
+        midi.setOutChannel(2);
+        midi.setOutNote(MuxMidiConfig::Clock, 40);
+        midi.setOutNote(MuxMidiConfig::Reset, 41);
+        midi.setOutNote(MuxMidiConfig::Freeze, 42);
+        midi.setOutLoopBaseNote(60);
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        // the local mux div and a manual freeze don't change what is passed on
+        h.project().track(0).setMuxDiv(4);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.runSlave(feed, 48 * 20 + 10, [&] (uint32_t tick) {
+            if (tick == 60) h.engine().muxEngine().setManualFreeze(true);
+            if (tick == 90) h.engine().muxEngine().setManualFreeze(false);
+        });
+        auto sent = sentNotes(h, 1);
+        printf("fed %d, passed on %d\n", int(expected.size()), int(sent.size()));
+        expectTrue(expected.size() > 40);
+        expectEqual(sent.size(), expected.size());
+        for (size_t i = 0; i < sent.size() && i < expected.size(); ++i) expectTrue(sent[i] == expected[i]);
+        expectEqual(sentNotes(h, 0).size(), size_t(0));
+
+        // Internal: nothing is sent, as before
+        midi.setOutSource(MuxMidiConfig::OutSource::Internal);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        h.runSlave(feed, 48 * 8, [] (uint32_t) {});
+        expectEqual(h.midi.noteMessages(), size_t(0));
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("mux mirror: held notes are released on stop and without clock notes; the freeze is sent again when they return") {
+        Harness &h = midiHarness();
+        auto &midi = h.project().muxSection().midi();
+        midi.setOutPort(MuxMidiConfig::Port::Usb);
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(10);
+        h.simulator->sendMidi(0, MidiMessage(MidiMessage::Start));
+        h.simulator->wait(10);
+        auto on = [&] (int note) { h.simulator->sendMidi(0, MidiMessage::makeNoteOn(14, note, 127)); h.simulator->wait(5); };
+        auto off = [&] (int note) { h.simulator->sendMidi(0, MidiMessage::makeNoteOff(14, note)); h.simulator->wait(5); };
+        typedef std::vector<std::vector<int>> Notes;
+        on(13); off(13); h.simulator->wait(100); on(13); off(13);
+        on(26); off(26); on(15);
+        h.simulator->wait(100);
+        on(13);     // the clock note's off never arrives
+        h.midi.events.clear();
+        h.simulator->wait(1500);
+        expectEqual(sentNotes(h, 1).size(), size_t(0));
+        h.simulator->wait(1000);
+        expectTrue(sentNotes(h, 1) == Notes({ { 0, 14, 13 }, { 0, 14, 15 } }));
+        // clock notes return: loop note, freeze, clock
+        h.midi.events.clear();
+        on(13); off(13);
+        expectTrue(sentNotes(h, 1) == Notes({ { 1, 14, 26 }, { 0, 14, 26 }, { 1, 14, 15 }, { 1, 14, 13 }, { 0, 14, 13 } }));
+        // switched off and on again while frozen
+        h.midi.events.clear();
+        midi.setSendEnabled(false);
+        h.simulator->wait(20);
+        expectTrue(sentNotes(h, 1) == Notes({ { 0, 14, 15 } }));
+        midi.setSendEnabled(true);
+        h.simulator->wait(20);
+        expectTrue(sentNotes(h, 1) == Notes({ { 0, 14, 15 }, { 1, 14, 26 }, { 0, 14, 26 }, { 1, 14, 15 } }));
+        // stop
+        h.midi.events.clear();
+        h.simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+        h.simulator->wait(20);
+        expectTrue(sentNotes(h, 1) == Notes({ { 0, 14, 15 } }));
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.simulator->wait(10);
+    }
+
+    CASE("mux mirror: Ext Mirror in Master mode sends the received notes only; Auto the own mux section only") {
+        Harness &h = harness();
+        std::vector<std::pair<uint32_t, MidiMessage>> freeze = {
+            { 200, MidiMessage::makeNoteOn(14, 25, 127) }, { 201, MidiMessage::makeNoteOn(14, 15, 127) },
+            { 210, MidiMessage::makeNoteOff(14, 25) }, { 500, MidiMessage::makeNoteOff(14, 15) },
+        };
+        extSetup(h, true, false);
+        auto &midi = h.project().muxSection().midi();
+        midi.setOutSource(MuxMidiConfig::OutSource::ExtMirror);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        auto run = extRun(h, 96 * 8, freeze);
+        // 8 received clock notes (16 internal pulses are not sent), tracks play as without the mirror
+        expectEqual(h.midi.ticks(true, 13, 15, 1).size(), size_t(8));
+        expectEqual(h.midi.ticks(true, 25, 15, 1).size(), size_t(1));
+        expectEqual(h.midi.ticks(true, 15, 15, 1).size(), size_t(1));
+        expectEqual(h.midi.ticks(false, 15, 15, 1).size(), size_t(1));
+        expectTrue(run.steps[0].size() >= 16);
+
+        // without ext mux in there is nothing to pass on
+        midi.setExtMuxIn(false);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        extRun(h, 96 * 4, {});
+        expectEqual(h.midi.noteMessages(), size_t(0));
+
+        midi.setExtMuxIn(true);
+        midi.setOutSource(MuxMidiConfig::OutSource::Auto);
+        h.simulator->wait(10);
+        h.midi.events.clear();
+        extRun(h, 96 * 8, freeze);
+        expectTrue(h.midi.ticks(true, 13, 15, 1).size() >= 16);
+        expectEqual(h.midi.ticks(true, 15, 15, 1).size(), size_t(0));
+    }
+
     CASE("mux ext: settings, conflict when in and out share port and channel, version 51 loads off") {
         MuxMidiConfig midi;
         midi.clear();

@@ -13,6 +13,7 @@ public:
     enum Item {
         // send
         SendEnabled,
+        OutSource,
         OutPort,
         OutChannel,
         OutClockNote,
@@ -56,6 +57,7 @@ public:
     // - octa in and out on the same channel and port: a CC sent back could loop
     // - a clock / reset / freeze note inside the loop note range (base .. base + 7)
     // - ext mux in and mux midi out on the same channel and port: the unit would hear its own notes
+    // - received notes passed on to the USB port and channel they come from
     struct ConflictReport {
         int count = 0;
         FixedStringBuilder<16> first;
@@ -194,6 +196,10 @@ public:
             report.add("ExtEcho", -1);
         }
 
+        if (midi.mirrorEchoRisk(project.clockSetup().mode() == ClockSetup::Mode::MuxSlave)) {
+            report.add("Mirror", -1);
+        }
+
         return report;
     }
 
@@ -224,6 +230,7 @@ public:
         auto &midi = this->midi();
         switch (Item(row)) {
         case SendEnabled:   midi.editSendEnabled(value, shift); break;
+        case OutSource:     midi.editOutSource(value, shift); break;
         case OutPort:       midi.editOutPort(value, shift); break;
         case OutChannel:    midi.editOutChannel(value, shift); break;
         case OutClockNote:  midi.editOutNote(MuxMidiConfig::Clock, value, shift); break;
@@ -259,6 +266,7 @@ public:
         case ExtFreezeToMux:
         case OctaInEnabled:
         case OctaOutEnabled:return 2;
+        case OutSource:     return int(MuxMidiConfig::OutSource::Last);
         case OutPort:
         case InPort:
         case OctaInPort:
@@ -278,6 +286,7 @@ public:
         case SendEnabled:   return midi.sendEnabled() ? 1 : 0;
         case ExtMuxIn:      return midi.extMuxIn() ? 1 : 0;
         case ExtFreezeToMux:return midi.extFreezeToMux() ? 1 : 0;
+        case OutSource:     return int(midi.outSource());
         case OutPort:       return int(midi.outPort());
         case InPort:        return int(midi.inPort());
         case OutChannel:    return midi.outChannel();
@@ -302,6 +311,7 @@ public:
         case SendEnabled:   midi.setSendEnabled(index == 1); break;
         case ExtMuxIn:      midi.setExtMuxIn(index == 1); break;
         case ExtFreezeToMux:midi.setExtFreezeToMux(index == 1); break;
+        case OutSource:     midi.setOutSource(MuxMidiConfig::OutSource(index)); break;
         case OutPort:       midi.setOutPort(MuxMidiConfig::Port(index)); break;
         case InPort:        midi.setInPort(MuxMidiConfig::Port(index)); break;
         case OutChannel:    midi.setOutChannel(index); break;
@@ -324,6 +334,7 @@ private:
     static const char *itemName(Item item) {
         switch (item) {
         case SendEnabled:   return "Mux MIDI Out";
+        case OutSource:     return "Mux Out Source";
         case OutPort:       return "Out Port";
         case OutChannel:    return "Out Channel";
         case OutClockNote:  return "Out Clock";
@@ -357,6 +368,7 @@ private:
         const auto &midi = this->midi();
         switch (item) {
         case SendEnabled:   midi.printSendEnabled(str); break;
+        case OutSource:     midi.printOutSource(str); break;
         case OutPort:       midi.printOutPort(str); break;
         case OutChannel:    midi.printOutChannel(str); break;
         case OutClockNote:  midi.printOutNote(MuxMidiConfig::Clock, str); break;

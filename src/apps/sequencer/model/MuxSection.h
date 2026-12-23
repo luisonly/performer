@@ -305,7 +305,36 @@ public:
         str(" (%d)", note);
     }
 
+    // what is sent (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 6): the unit's own mux section, or the received mux notes passed on
+    enum class OutSource : uint8_t {
+        Auto,       // MuxSlave: the received notes, else the own mux section
+        Internal,   // the own mux section (nothing in MuxSlave)
+        ExtMirror,  // the received notes (MuxSlave, or Ext Mux In on)
+        Last
+    };
+
+    static const char *outSourceName(OutSource source) {
+        switch (source) {
+        case OutSource::Auto:       return "Auto";
+        case OutSource::Internal:   return "Internal";
+        case OutSource::ExtMirror:  return "Ext Mirror";
+        case OutSource::Last:       break;
+        }
+        return nullptr;
+    }
+
     // send
+
+    OutSource outSource() const { return _outSource; }
+    void setOutSource(OutSource source) { _outSource = ModelUtils::clampedEnum(source); }
+    void editOutSource(int value, bool shift) { setOutSource(ModelUtils::adjustedEnum(outSource(), value)); }
+    void printOutSource(StringBuilder &str) const { str(outSourceName(outSource())); }
+
+    // the unit's own mux section is sent / the received mux notes are passed on (never both)
+    bool sendsInternal(bool muxSlave) const { return _sendEnabled && !muxSlave && _outSource != OutSource::ExtMirror; }
+    bool sendsMirror(bool muxSlave) const {
+        return _sendEnabled && (muxSlave ? _outSource != OutSource::Internal : (_outSource == OutSource::ExtMirror && _extMuxIn));
+    }
 
     bool sendEnabled() const { return _sendEnabled; }
     void setSendEnabled(bool enabled) { _sendEnabled = enabled; }
@@ -374,7 +403,12 @@ public:
 
     // ext mux in and mux midi out on the same channel and overlapping ports: the unit would hear its own notes
     bool extEchoRisk() const {
-        return _extMuxIn && _sendEnabled && _inChannel == _outChannel && portsOverlap(_inPort, _outPort);
+        return _extMuxIn && sendsInternal(false) && _inChannel == _outChannel && portsOverlap(_inPort, _outPort);
+    }
+
+    // received notes passed on to the USB port and channel they come from (DIN in and out are separate jacks)
+    bool mirrorEchoRisk(bool muxSlave) const {
+        return sendsMirror(muxSlave) && _inChannel == _outChannel && portMatches(_inPort, true) && portMatches(_outPort, true);
     }
 
     // loop length (1-8) of a received note on the receive channel, 0 if it is not a loop note (control notes win)
@@ -489,6 +523,7 @@ private:
     uint8_t _inLoopBaseNote;
     bool _extMuxIn;
     bool _extFreezeToMux;
+    OutSource _outSource;
 
     bool _sendEnabled;
     Port _outPort;

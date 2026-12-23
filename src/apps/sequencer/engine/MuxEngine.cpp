@@ -49,8 +49,11 @@ void MuxEngine::stop() {
 
 bool MuxEngine::tick(uint32_t tick) {
     if (remote()) {
-        // local mux section bypassed, nothing is sent
-        allNotesOff();
+        // local mux section bypassed, only received notes are sent (mux midi mirror)
+        updateMirror();
+        if (!_mirroring) {
+            allNotesOff();
+        }
         bool reset = tickRemote(tick);
         _extReset = reset;
         updateLoopGeneration();
@@ -264,13 +267,9 @@ bool MuxEngine::localFrozen(bool includeOcta, bool includeExt) const {
 // mux midi out
 //----------------------------------------
 
-bool MuxEngine::sendEnabled() const {
-    const auto &project = _model.project();
-    // a mux slave follows a remote mux section, it does not echo it
-    return project.muxSection().midi().sendEnabled() && project.clockSetup().mode() != ClockSetup::Mode::MuxSlave;
-}
-
 void MuxEngine::tickMidi(bool muxReset) {
+    updateMirror();
+
     // release clock / reset notes after half a pulse interval
     for (int i = 0; i < MuxMidiConfig::ControlCount; ++i) {
         auto &sounding = _sounding[i];
@@ -299,7 +298,9 @@ void MuxEngine::tickMidi(bool muxReset) {
 
     if (!sendEnabled()) {
         // release whatever is still sounding, e.g. when sending was turned off while freeze was held
-        allNotesOff();
+        if (!_mirroring) {
+            allNotesOff();
+        }
         return;
     }
 
@@ -408,6 +409,7 @@ void MuxEngine::sendLoopNote(int length, uint32_t offTicks) {
     case MuxMidiConfig::Port::Usb:  _soundingLoop.ports = PortUsb; break;
     default:                        _soundingLoop.ports = PortMidi | PortUsb; break;
     }
+    _soundingLoop.loopLength = length;
     _soundingLoop.channel = midi.outChannel();
     _soundingLoop.note = midi.outLoopBaseNote() + clamp(length, 1, int(MuxMidiConfig::LoopNoteCount)) - 1;
     _soundingLoop.offCountdown = offTicks;
@@ -428,6 +430,56 @@ void MuxEngine::send(uint8_t ports, const MidiMessage &message) {
     }
     if (ports & PortUsb) {
         _engine.sendMidi(MidiPort::UsbMidi, 0, message);
+    }
+}
+
+//----------------------------------------
+// mux midi mirror
+//----------------------------------------
+
+// The sounding notes belong to the own mux section or to the mirror, on a switch they are released.
+void MuxEngine::updateMirror() {
+    bool mirroring = _model.project().muxSection().midi().sendsMirror(remote());
+    if (mirroring == _mirroring) {
+        return;
+    }
+    _mirroring = mirroring;
+    allNotesOff();
+    if (_mirroring && !_remoteTimedOut) {
+        mirrorHeldFreeze();
+    }
+}
+
+void MuxEngine::mirrorControl(MuxMidiConfig::Control control, bool on) {
+    if (!_mirroring) {
+        return;
+    }
+    if (on) {
+        noteOn(control);
+        _sounding[control].offCountdown = 0;    // until its note off is received
+    } else {
+        noteOff(control);
+    }
+}
+
+void MuxEngine::mirrorLoopNote(int length, bool on) {
+    if (!_mirroring) {
+        return;
+    }
+    if (on) {
+        sendLoopNote(length, 0);
+    } else if (_soundingLoop.loopLength == length) {
+        loopNoteOff();
+    }
+}
+
+// The received freeze is still held but was released downstream (clock notes were missing, or the mirror was just
+// switched on): it is sent again, with its loop note first.
+void MuxEngine::mirrorHeldFreeze() {
+    if (_mirroring && _remoteFrozen && !_sounding[MuxMidiConfig::Freeze].ports) {
+        mirrorLoopNote(_remoteLoopLength, true);
+        mirrorLoopNote(_remoteLoopLength, false);
+        mirrorControl(MuxMidiConfig::Freeze, true);
     }
 }
 
@@ -517,6 +569,7 @@ bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
     if (message.channel() != midi.inChannel()) {
         return false;
     }
+    updateMirror();
     auto control = midi.inControl(message.note());
     if (control == MuxMidiConfig::ControlCount) {
         // loop length note: used by the next freeze, or starts a new loop now if already frozen
@@ -528,10 +581,17 @@ bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
             _remoteLoopLength = length;
             ++_remoteLoopId;
         }
+        mirrorLoopNote(length, message.isNoteOn());
         return true;
     }
 
     bool running = _engine.state().running();
+
+    // passed on first, whatever this unit does with it
+    if (message.isNoteOn() && control == MuxMidiConfig::Clock && _remoteTimedOut) {
+        mirrorHeldFreeze();
+    }
+    mirrorControl(control, message.isNoteOn());
 
     if (message.isNoteOn()) {
         switch (control) {
@@ -615,6 +675,8 @@ bool MuxEngine::tickRemote(uint32_t tick) {
 }
 
 void MuxEngine::update(float dt) {
+    updateMirror();
+
     // octa freeze in switched off: the state is cleared
     if (!_model.project().muxSection().midi().octaInEnabled()) {
         _octaFrozen = false;
@@ -639,6 +701,10 @@ void MuxEngine::update(float dt) {
         // freeze state is kept and applies again when clock notes come back, because the master
         // sends freeze only when it changes.
         ++_stats.timeouts;
+        if (_mirroring) {
+            // the units further down the chain let go too
+            allNotesOff();
+        }
         releaseRemote(true);
     }
 }

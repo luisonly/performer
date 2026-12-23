@@ -14,6 +14,13 @@ public:
     virtual void enter() override;
     virtual void draw(Canvas &canvas) override;
 
+    virtual void keyPress(KeyPressEvent &event) override;
+    virtual void encoder(EncoderEvent &event) override;
+
 private:
+    bool mirroring() const;
+    // shown when passing the received notes on gets switched on
+    void showMirrorHint(bool wasMirroring);
+
     MuxMidiListModel _listModel;
 };
