@@ -76,6 +76,8 @@ private:
     void triggerStep(uint32_t tick, uint32_t divisor, bool nextStep, bool gateOnly = false);
     void triggerStep(uint32_t tick, uint32_t divisor);
     void recordStep(uint32_t tick, uint32_t divisor);
+    // a step pulse while frozen: retriggers the held step's gate or plays the loop
+    void holdStep(uint32_t tick, uint32_t interval);
     int noteFromMidiNote(uint8_t midiNote) const;
 
     bool fill() const {

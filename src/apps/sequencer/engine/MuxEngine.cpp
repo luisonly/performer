@@ -125,10 +125,6 @@ void MuxEngine::patternNoteOff() {
 bool MuxEngine::tick(uint32_t tick) {
     bool patternReset = _patternResetPending;
     _patternResetPending = false;
-    _trackReset = patternReset;
-    if (_trackReset) {
-        _trackOrigin = tick;
-    }
 
     if (remote()) {
         // local mux section bypassed, only received notes are sent (mux midi mirror), and the unit's own pattern resets
@@ -137,8 +133,10 @@ bool MuxEngine::tick(uint32_t tick) {
             allNotesOff();
         }
         releaseShortNotes();
-        bool reset = tickRemote(tick) || patternReset;
+        bool received = tickRemote(tick);
+        bool reset = received || patternReset;
         _extReset = reset;
+        updateTrackReset(tick, patternReset || (received && busAllTracks()));
         if (patternReset) {
             sendReset(_remotePeriod / 2);
         }
@@ -151,13 +149,26 @@ bool MuxEngine::tick(uint32_t tick) {
         return reset;
     }
 
-    // mux reset measure: sequences count ticks from the last mux reset, the measures from the last pattern reset
-    if (patternReset) {
+    // ext mux in: the received notes, for the Mux Ext tracks and, depending on Bus Frz/Reset, the other tracks
+    bool received = false;
+    if (extIn()) {
+        received = tickRemote(tick);
+    } else {
+        _remotePulse = false;
+    }
+    _extReset = received || patternReset;
+    updateTrackReset(tick, patternReset || (received && busAllTracks()));
+
+    // mux reset measure: sequences count ticks from the last mux reset, the measures from the last pattern reset or
+    // received reset
+    bool restart = patternReset || (received && busScope() != MuxMidiConfig::BusScope::MuxExt);
+    if (restart) {
         _muxOrigin = tick;
     }
     uint32_t muxResetDivisor = _model.project().muxSection().resetMeasure() * _engine.measureDivisor();
     uint32_t sequenceTick = muxResetDivisor == 0 ? tick - _muxOrigin : (tick - _muxOrigin) % muxResetDivisor;
-    bool muxReset = patternReset || (muxResetDivisor != 0 && sequenceTick == 0);
+    bool measureReset = muxResetDivisor != 0 && sequenceTick == 0;
+    bool muxReset = restart || measureReset;
 
     // freeze first, so the clock speed sequence sees this tick's freeze state (freeze mux clk)
     if (tickSequence(_freezeState, freezeSequence(), sequenceTick)) {
@@ -178,16 +189,9 @@ bool MuxEngine::tick(uint32_t tick) {
         _pulseStarted = false;
     }
 
-    // ext mux in: the received notes, for the Mux Ext tracks (their reset is separate from the mux reset measure)
-    if (extIn()) {
-        _extReset = tickRemote(tick) || patternReset;
-    } else {
-        _extReset = patternReset;
-        _remotePulse = false;
-    }
-
     updateLoopGeneration();
-    tickMidi(muxReset);
+    // a received reset is only passed on by the mirror, like the received freeze
+    tickMidi(patternReset || (measureReset && !restart), patternReset);
 
     bool start = _startPending;
     _startPending = false;
@@ -200,6 +204,13 @@ bool MuxEngine::tick(uint32_t tick) {
     tickOctaOut(frozen());
 
     return muxReset;
+}
+
+void MuxEngine::updateTrackReset(uint32_t tick, bool reset) {
+    _trackReset = reset;
+    if (reset) {
+        _trackOrigin = tick;
+    }
 }
 
 // same stepping as an aligned track sequence: own divisor, run mode and reset measure
@@ -238,10 +249,10 @@ void MuxEngine::tickClockSequenceHeld(uint32_t tick) {
     }
 }
 
-int MuxEngine::loopLength() const {
+int MuxEngine::loopLength(bool includeExt) const {
     if (remote()) {
         // the last loop note received (manual / octa freeze alone: loop 1)
-        return extFrozen() ? _remoteLoopLength : 1;
+        return includeExt && extFrozen() ? _remoteLoopLength : 1;
     }
     if (liveLoopLength() > 0) {
         return liveLoopLength();
@@ -249,22 +260,24 @@ int MuxEngine::loopLength() const {
     if (sequenceFrozen()) {
         return _seqRun.loop;
     }
-    if (extFreezeToMuxActive()) {
+    if (includeExt && extFreezeToMuxActive()) {
         return _remoteLoopLength;
     }
     return 1;
 }
 
 void MuxEngine::updateLoopGeneration() const {
-    // internal: a received loop note starts a new loop only where the received freeze applies
+    // a received loop note starts a new loop only where the received freeze applies
     bool receivedApplies = remote() || extFreezeToMuxActive();
-    _localLoopGeneration.update(frozen(), loopLength(), _seqRun.id + (receivedApplies ? _remoteLoopId : 0));
-    _extLoopGeneration.update(extFrozen(), extFrozen() ? _remoteLoopLength : 1, _remoteLoopId);
+    _loopGenerations[int(Follow::Internal)].update(frozen(), loopLength(), _seqRun.id + (receivedApplies ? _remoteLoopId : 0));
+    _loopGenerations[int(Follow::Received)].update(extFrozen(), extFrozen() ? _remoteLoopLength : 1, _remoteLoopId);
+    _loopGenerations[int(Follow::Own)].update(trackFrozen(Follow::Own), trackLoopLength(Follow::Own),
+        _seqRun.id + (receivedApplies && busAllTracks() ? _remoteLoopId : 0));
 }
 
-uint32_t MuxEngine::trackLoopGeneration(bool remoteTrack) const {
+uint32_t MuxEngine::trackLoopGeneration(Follow follow) const {
     updateLoopGeneration();
-    return (remote() || !remoteTrack) ? _localLoopGeneration.generation : _extLoopGeneration.generation;
+    return _loopGenerations[int(remote() && follow == Follow::Received ? Follow::Internal : follow)].generation;
 }
 
 bool MuxEngine::sequenceStepLit() const {
@@ -338,7 +351,7 @@ bool MuxEngine::localFrozen(bool includeOcta, bool includeExt) const {
     bool octa = includeOcta && octaFreezeIn();
     if (remote()) {
         // the last freeze state received, applied while clock notes arrive; manual and octa freeze on top
-        return extFrozen() || _manualFreeze || octa;
+        return (includeExt && extFrozen()) || _manualFreeze || octa;
     }
     // a Mux Freeze route above its threshold, manual freeze, live stutter, beat repeat or octa freeze in
     // forces freeze, ignoring
@@ -394,7 +407,7 @@ void MuxEngine::sendReset(uint32_t offTicks) {
     }
 }
 
-void MuxEngine::tickMidi(bool muxReset) {
+void MuxEngine::tickMidi(bool muxReset, bool patternReset) {
     updateMirror();
     releaseShortNotes();
 
@@ -416,7 +429,7 @@ void MuxEngine::tickMidi(bool muxReset) {
         if (!_mirroring) {
             allNotesOff();
         }
-        if (_trackReset) {
+        if (patternReset) {
             sendReset(interval / 2);
         }
         return;

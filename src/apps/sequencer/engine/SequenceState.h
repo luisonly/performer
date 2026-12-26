@@ -17,6 +17,8 @@ public:
 
 
     void reset();
+    // drop a step calculated ahead
+    void clearNextStep() { _nextStep = -1; }
 
     void advanceAligned(int absoluteStep, Types::RunMode runMode, int firstStep, int lastStep, Random &rng);
     void calculateNextStepAligned(int absoluteStep, Types::RunMode runMode, int firstStep, int lastStep, Random &rng);

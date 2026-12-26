@@ -2,6 +2,11 @@
 
 #include "Engine.h"
 
+static MuxEngine::Follow follow(const TrackEngine &trackEngine) {
+    return !trackEngine.usesMuxClock() ? MuxEngine::Follow::Own :
+           trackEngine.usesRemoteMux() ? MuxEngine::Follow::Received : MuxEngine::Follow::Internal;
+}
+
 bool TrackEngine::usesRemoteMux() const {
     return usesMuxClock() && (_engine.muxEngine().remote() || usesExtMux());
 }
@@ -28,7 +33,7 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
         _muxCounter = 0;
         _muxStarted = true;
         ++_muxSteps;
-        return muxEngine.trackFrozen(true) ? MuxStep::Hold : MuxStep::Advance;
+        return muxEngine.trackFrozen(MuxEngine::Follow::Received) ? MuxStep::Hold : MuxStep::Advance;
     }
 
     if (_muxStarted && ++_muxCounter < _muxInterval) {
@@ -38,19 +43,37 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
     _muxCounter = 0;
     _muxStarted = true;
     ++_muxSteps;
-    return muxEngine.trackFrozen(false) ? MuxStep::Hold : MuxStep::Advance;
+    return muxEngine.trackFrozen(MuxEngine::Follow::Internal) ? MuxStep::Hold : MuxStep::Advance;
 }
 
 bool TrackEngine::muxFrozen() const {
-    return _engine.muxEngine().trackFrozen(usesRemoteMux());
+    return _engine.muxEngine().trackFrozen(follow(*this));
+}
+
+bool TrackEngine::freezeJumpAhead() const {
+    return _model.project().muxSection().freezeJumpAhead();
+}
+
+bool TrackEngine::muxHoldAhead(const SequenceState &state, uint8_t stageRepeat) {
+    if (!freezeJumpAhead()) {
+        return false;
+    }
+    if (!_loop.ahead) {
+        if (!_loop.active) {
+            _loop.returnState = state;
+            _loop.returnStageRepeat = stageRepeat;
+        }
+        _loop.ahead = true;
+    }
+    return true;
 }
 
 int TrackEngine::muxLoopLength() const {
-    return _engine.muxEngine().trackLoopLength(usesRemoteMux());
+    return _engine.muxEngine().trackLoopLength(follow(*this));
 }
 
 TrackEngine::LoopStep TrackEngine::muxLoopHold(SequenceState &state, int loopLength, bool canStart, uint8_t stageRepeat) {
-    uint32_t generation = _engine.muxEngine().trackLoopGeneration(usesRemoteMux());
+    uint32_t generation = _engine.muxEngine().trackLoopGeneration(follow(*this));
     loopLength = clamp(loopLength, 1, LoopHistorySize);
 
     if (!_loop.active) {
@@ -60,8 +83,10 @@ TrackEngine::LoopStep TrackEngine::muxLoopHold(SequenceState &state, int loopLen
         }
         // the last loopLength steps played, ending with the current one
         _loop.active = true;
-        _loop.returnState = state;
-        _loop.returnStageRepeat = stageRepeat;
+        if (!_loop.ahead) {
+            _loop.returnState = state;
+            _loop.returnStageRepeat = stageRepeat;
+        }
         _loop.length = std::min<int>(loopLength, _loop.historyCount);
         _loop.start = _loop.historyCount - _loop.length;
         _loop.pos = 0;
@@ -88,10 +113,11 @@ TrackEngine::LoopStep TrackEngine::muxLoopHold(SequenceState &state, int loopLen
 }
 
 bool TrackEngine::muxLoopEnd(SequenceState &state) {
-    if (!_loop.active) {
+    if (!_loop.active && !_loop.ahead) {
         return false;
     }
     _loop.active = false;
+    _loop.ahead = false;
     state = _loop.returnState;
     return true;
 }

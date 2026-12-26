@@ -160,8 +160,10 @@ protected:
         _muxStarted = false;
     }
 
-    // true while the mux section's freeze sequence is on
+    // true while this track is frozen (also on its own clock)
     bool muxFrozen() const;
+    // freeze return (doc/PATTERN_SYNC_SPEC.md, 5): after a freeze the track continues where it would be without it
+    bool freezeJumpAhead() const;
 
     // mux loops (doc/STUTTER_LOOP_SPEC.md, 2). Loop 1 is the classic freeze and is played by each engine's own hold
     // code; a loop of 2-8 replays the last steps played. Fresh Loop 1 freezes don't use this state at all.
@@ -178,6 +180,8 @@ protected:
         uint32_t generation = 0;    // MuxEngine::loopGeneration() the loop belongs to
         SequenceState returnState;  // position when the loop started: the track continues after it
         uint8_t returnStageRepeat = 1;
+        bool ahead = false;         // jump ahead: returnState keeps moving while frozen, also in a classic freeze
+        uint16_t held = 0;          // resume, aligned on its own clock: steps held since the last reset
     };
 
     enum class LoopStep {
@@ -190,15 +194,19 @@ protected:
     // current step may start a loop (false on a note track's NF step: the track keeps advancing). Sets the sequence
     // state to the step to play.
     LoopStep muxLoopHold(SequenceState &state, int loopLength, bool canStart, uint8_t stageRepeat);
-    // call on an Advance pulse before advancing: ends a running loop, restoring the position it started from.
-    // Returns true if a loop ended (the stage repeat to continue with is in _loop.returnStageRepeat).
+    // jump ahead: call on every held pulse before muxLoopHold(). Returns true if the engine has to move
+    // _loop.returnState (and returnStageRepeat) on by one step
+    bool muxHoldAhead(const SequenceState &state, uint8_t stageRepeat);
+    // call on an Advance pulse before advancing: ends a running loop, restoring the position it started from (jump
+    // ahead: where the track would be without the freeze).
+    // Returns true if the position was restored (the stage repeat to continue with is in _loop.returnStageRepeat).
     bool muxLoopEnd(SequenceState &state);
     // call after advancing to a new step
     void muxLoopPush(int step);
     // transport start: history cleared
     void muxLoopReset() { _loop = MuxLoop(); }
     // mux reset (tracks back to step 1): a running loop ends, the history is kept
-    void muxLoopStop() { _loop.active = false; }
+    void muxLoopStop() { _loop.active = false; _loop.ahead = false; _loop.held = 0; }
     // loop length the mux section asks for (1-8)
     int muxLoopLength() const;
 

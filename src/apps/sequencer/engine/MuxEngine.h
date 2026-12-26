@@ -79,12 +79,30 @@ public:
     // a received reset note or a pattern reset was applied on this tick (MuxSlave: same as tick()'s result)
     bool extReset() const { return _extReset; }
 
-    // per track: remoteTrack = the track follows the received notes (any mux track in MuxSlave, Mux Ext tracks with
-    // ext mux in). Internal tracks see the unit's own freeze sources (plus the received freeze with Ext Freeze to
-    // Mux Tracks), received tracks only the received freeze and loop notes.
-    bool trackFrozen(bool remoteTrack) const { return (remote() || !remoteTrack) ? frozen() : extFrozen(); }
-    int trackLoopLength(bool remoteTrack) const { return (remote() || !remoteTrack) ? loopLength() : (extFrozen() ? _remoteLoopLength : 1); }
-    uint32_t trackLoopGeneration(bool remoteTrack) const;
+    // per track: what its clock and freeze come from (doc/PATTERN_SYNC_SPEC.md, 5). Every track sees the unit's own freeze
+    // sources, except Mux Ext tracks with ext mux in, which only follow the received notes. The received freeze and loop
+    // notes reach the other tracks depending on Bus Frz/Reset; in MuxSlave all mux tracks follow them.
+    enum class Follow : uint8_t {
+        Internal,   // Mux track
+        Received,   // Mux Ext track, any mux track in MuxSlave
+        Own,        // track on its own clock
+        Last
+    };
+    bool trackFrozen(Follow follow) const {
+        switch (follow) {
+        case Follow::Received:  return remote() ? frozen() : extFrozen();
+        case Follow::Own:       return localFrozen(true, busAllTracks());
+        default:                return frozen();
+        }
+    }
+    int trackLoopLength(Follow follow) const {
+        switch (follow) {
+        case Follow::Received:  return extFrozen() ? _remoteLoopLength : 1;
+        case Follow::Own:       return loopLength(busAllTracks());
+        default:                return loopLength();
+        }
+    }
+    uint32_t trackLoopGeneration(Follow follow) const;
 
     // MuxSlave: true if a received clock pulse is applied on the current tick
     bool remotePulse() const { return _remotePulse; }
@@ -140,10 +158,10 @@ public:
     // loops (doc/STUTTER_LOOP_SPEC.md, 2.6): length of the loop played while frozen, from the highest priority active
     // source: live stutter or beat repeat, then the lit freeze step's Loop value, else 1 (classic freeze). Only meaningful while
     // frozen().
-    int loopLength() const;
+    int loopLength(bool includeExt = true) const;
     // changes whenever a new loop has to start while frozen (freeze start, length change): tracks restart their loop
     // (updated on every call, so it never lags the freeze state, whichever engine ticks first)
-    uint32_t loopGeneration() const { updateLoopGeneration(); return _localLoopGeneration.generation; }
+    uint32_t loopGeneration() const { return trackLoopGeneration(Follow::Internal); }
 
     // freeze sequence loop run (doc/STUTTER_LOOP_SPEC.md, 4): consecutive lit freeze steps with the same loop / repeats
     // are one loop; with repeats N it ends after loop x N mux pulses and that freeze is spent until the run ends
@@ -222,7 +240,8 @@ private:
 
     // mux midi out
     bool sendEnabled() const { return _model.project().muxSection().midi().sendsInternal(remote()); }
-    void tickMidi(bool muxReset);
+    // muxReset: send the reset note, patternReset: also while mirroring
+    void tickMidi(bool muxReset, bool patternReset);
     void releaseShortNotes();
     void sendReset(uint32_t offTicks);
     void noteOn(MuxMidiConfig::Control control);
@@ -272,18 +291,20 @@ private:
             lastId = id;
         }
     };
-    mutable LoopGenerationState _extLoopGeneration;
     bool _extReset = false;
 
     // internal freeze: includeOcta = octa freeze in counts, includeExt = the received freeze counts (ext freeze to mux)
     bool localFrozen(bool includeOcta, bool includeExt) const;
-    bool extFreezeToMuxActive() const { return !remote() && _model.project().muxSection().midi().busScope() != MuxMidiConfig::BusScope::MuxExt && extFrozen(); }
+    MuxMidiConfig::BusScope busScope() const { return _model.project().muxSection().midi().busScope(); }
+    bool busAllTracks() const { return busScope() == MuxMidiConfig::BusScope::AllTracks; }
+    bool extFreezeToMuxActive() const { return !remote() && busScope() != MuxMidiConfig::BusScope::MuxExt && extFrozen(); }
 
     // CLK OUT: the unit's own freeze sources stop it (freeze clk out: Stop), the received freeze note stops it
     bool ownFreezeStopsClock() const;
     bool clockStopped() const;
     bool extClockStopped() const { return extFrozen() && _remoteFreezeNote; }
 
+    void updateTrackReset(uint32_t tick, bool reset);
     void updateLoopGeneration() const;
     void updateSequenceRun();
     void countSequenceRunPulse();
@@ -299,7 +320,7 @@ private:
     };
     SequenceRun _seqRun;
 
-    mutable LoopGenerationState _localLoopGeneration;
+    mutable LoopGenerationState _loopGenerations[int(Follow::Last)];
 
     // octa freeze in state, and time (s) incoming CC 48 is ignored after sending one (feedback loop protection)
     bool receiveOcta(MidiPort port, const MidiMessage &message);

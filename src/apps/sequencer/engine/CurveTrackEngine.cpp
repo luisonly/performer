@@ -81,9 +81,9 @@ TrackEngine::TickResult CurveTrackEngine::tick(uint32_t tick) {
         _linkData = *linkData;
         _sequenceState = *linkData->sequenceState;
 
-        // linked to a mux clocked track that is frozen: hold position and output, retrigger gates only; a linked
+        // linked to a track that is frozen: hold position and output, retrigger gates only; a linked
         // track playing a loop of 2+ is followed step by step (doc/STUTTER_LOOP_SPEC.md, 2.4)
-        bool hold = usesMuxClock() && muxFrozen() && _currentStep >= 0 && !_linkedTrackEngine->muxMultiLoop();
+        bool hold = muxFrozen() && _currentStep >= 0 && !_linkedTrackEngine->muxMultiLoop();
 
         if (!hold) {
             updateRecording(linkData->relativeTick, linkData->divisor);
@@ -102,9 +102,8 @@ TrackEngine::TickResult CurveTrackEngine::tick(uint32_t tick) {
         uint32_t interval = _muxInterval;
         bool started = _sequenceState.step() >= 0;
 
-        LoopStep loopStep = LoopStep::None;
         if (muxStep == MuxStep::Hold && started) {
-            loopStep = muxLoopHold(_sequenceState, muxLoopLength(), true, 1);
+            holdStep(tick, interval);
         }
         // a loop of 2+ plays its curves, loop 1 holds flat
         bool holding = started && muxFrozen() && !muxMultiLoop();
@@ -118,14 +117,7 @@ TrackEngine::TickResult CurveTrackEngine::tick(uint32_t tick) {
             muxLoopPush(_sequenceState.step());
             triggerStep(tick, interval);
             holding = false;
-        } else if (loopStep == LoopStep::Play) {
-            // loop of 2+: the looped step plays its curve from the start
-            _muxPhase = 0;
-            triggerStep(tick, interval);
-        } else if (muxStep == MuxStep::Hold) {
-            // freeze: retrigger the held step's gates
-            triggerStep(tick, interval, true);
-        } else if (!holding) {
+        } else if (muxStep == MuxStep::None && !holding) {
             ++_muxPhase;
         }
 
@@ -154,28 +146,52 @@ TrackEngine::TickResult CurveTrackEngine::tick(uint32_t tick) {
 
         // handle reset measure
         if (relativeTick == 0) {
+            // the last steps played are kept for loops
+            auto loop = _loop;
             reset();
+            _loop = loop;
+            muxLoopStop();
         }
 
-        updateRecording(relativeTick, divisor);
+        // freeze (doc/PATTERN_SYNC_SPEC.md, 5): counted in the track's own steps, like on the mux clock
+        bool atStep = relativeTick % divisor == 0;
+        bool held = muxFrozen() && _sequenceState.step() >= 0;
+        if (atStep && held) {
+            holdStep(tick, divisor);
+            _loop.held += freezeJumpAhead() ? 0 : 1;
+        }
+        // a loop of 2+ plays its curves, loop 1 holds flat
+        bool holding = held && !muxMultiLoop();
 
-        if (relativeTick % divisor == 0) {
+        if (!holding && !(atStep && held)) {
+            updateRecording(relativeTick, divisor);
+        }
+
+        if (atStep && !held) {
             // advance sequence
+            muxLoopEnd(_sequenceState);
+            _muxPhase = 0;
             switch (_curveTrack.playMode()) {
             case Types::PlayMode::Aligned:
-                _sequenceState.advanceAligned(relativeTick / divisor, sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+                _sequenceState.advanceAligned(std::max(0, int(relativeTick / divisor) - _loop.held), sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+                muxLoopPush(_sequenceState.step());
                 triggerStep(tick, divisor);
                 break;
             case Types::PlayMode::Free:
                 _sequenceState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+                muxLoopPush(_sequenceState.step());
                 triggerStep(tick, divisor);
                 break;
             case Types::PlayMode::Last:
                 break;
             }
+        } else if (!atStep && !holding) {
+            ++_muxPhase;
         }
 
-        updateOutput(relativeTick, divisor);
+        if (!holding) {
+            updateOutput(std::min(_muxPhase, divisor - 1), divisor);
+        }
 
         _linkData.divisor = divisor;
         _linkData.relativeTick = relativeTick;
@@ -194,6 +210,22 @@ TrackEngine::TickResult CurveTrackEngine::tick(uint32_t tick) {
     }
 
     return result;
+}
+
+void CurveTrackEngine::holdStep(uint32_t tick, uint32_t interval) {
+    const auto &sequence = *_sequence;
+    _sequenceState.clearNextStep();
+    if (muxHoldAhead(_sequenceState, 1)) {
+        _loop.returnState.advanceFree(sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+    }
+    if (muxLoopHold(_sequenceState, muxLoopLength(), true, 1) == LoopStep::Play) {
+        // loop of 2+: the looped step plays its curve from the start
+        _muxPhase = 0;
+        triggerStep(tick, interval);
+    } else {
+        // freeze: retrigger the held step's gates
+        triggerStep(tick, interval, true);
+    }
 }
 
 void CurveTrackEngine::update(float dt) {

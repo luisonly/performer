@@ -128,21 +128,29 @@ private:
 
     struct VelModState {
         VelModHeads heads;
-        VelModHeads returnHeads;                                // where the curves were when the loop started
+        VelModHeads returnHeads;                                // where the curves were when the loop (jump ahead: the freeze) started
         std::array<VelModHeads, LoopHistorySize> history;       // at the start of the last steps played, oldest first
         uint8_t historyCount = 0;
-        bool started = false;
-        bool hold = false;
-        bool looping = false;
+        bool started : 1;
+        bool hold : 1;
+        bool looping : 1;
+        bool ahead : 1;                                         // jump ahead: returnHeads keep moving while frozen
     };
+    // a step pulse while frozen: holds the step or plays the loop. Returns None if the track has to advance (not started,
+    // or on a step with gate freeze NF)
+    VelModEvent holdStep(uint32_t tick, uint32_t interval);
+    // jump ahead: moves the position to continue from on by one step
+    void advanceAhead();
+
     VelModState _velMod;
     uint32_t _velModPeriod = 1;     // ticks of one step at curve mux div 1
 
     void updateVelMod(VelModEvent event, uint32_t trackDivisor);
-    void advanceVelMod(bool internal, bool pulse);
+    void advanceVelMod(VelModHeads &heads, bool internal, bool pulse);
     void endHeldVelModSteps(bool internal);
-    void restartVelMod() { _velMod.heads = VelModHeads(); _velMod.started = _velMod.hold = _velMod.looping = false; }
+    void restartVelMod() { _velMod.heads = VelModHeads(); _velMod.started = _velMod.hold = _velMod.looping = _velMod.ahead = false; }
     int velModDiv(int kind) const;
+    const VelModSection::Settings &velModSettings(int kind) const;
     float velModFraction(int kind, int muxDiv) const;
 
     struct Gate {

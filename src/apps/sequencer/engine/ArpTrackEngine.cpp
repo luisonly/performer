@@ -275,8 +275,8 @@ TrackEngine::TickResult ArpTrackEngine::tick(uint32_t tick) {
             if (abstoluteStep == 0 ||abstoluteStep >= _model.project().recordDelay()+1) {
                     recordStep(tick+1, linkData->divisor);
                 }
-            // linked to a mux clocked track that is frozen: hold the note, retrigger its gate only
-            if (usesMuxClock() && muxFrozen() && _currentStep >= 0) {
+            // linked to a track that is frozen: hold the note, retrigger its gate only
+            if (muxFrozen() && _currentStep >= 0) {
                 retriggerHeldStep(tick, linkData->divisor);
             } else {
                 triggerStep(tick, linkData->divisor);
@@ -320,7 +320,10 @@ TrackEngine::TickResult ArpTrackEngine::tick(uint32_t tick) {
         // advance sequence
         switch (_arpTrack.playMode()) {
         case Types::PlayMode::Aligned:
-            if (relativeTick % divisor == 0) {
+            if (relativeTick % divisor == 0 && muxFrozen() && _currentStep >= 0) {
+                // freeze (doc/PATTERN_SYNC_SPEC.md, 5): counted in the track's own steps
+                retriggerHeldStep(tick, divisor);
+            } else if (relativeTick % divisor == 0) {
                 int abstoluteStep = int(relativeTick / divisor);
                 //_sequenceState.advanceAligned(abstoluteStep, sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
 
@@ -648,6 +651,22 @@ void ArpTrackEngine::triggerStep(uint32_t tick, uint32_t divisor) {
 }
 
 void ArpTrackEngine::retriggerHeldStep(uint32_t tick, uint32_t divisor) {
+    retriggerHeldGate(tick, divisor);
+    if (freezeJumpAhead() && !_notes.empty()) {
+        // the arp moves on in the background, the note held now stays the one that is retriggered
+        int noteIndex = _noteIndex;
+        advanceStep();
+        if (_stepIndex == 0) {
+            advanceOctave();
+        }
+        if (_skips != 0 && _stepIndex > 0) {
+            --_skips;
+        }
+        _noteIndex = noteIndex;
+    }
+}
+
+void ArpTrackEngine::retriggerHeldGate(uint32_t tick, uint32_t divisor) {
     if (_currentStep < 0 || _noteIndex < 0 || _noteIndex >= int(_notes.size())) {
         return;
     }

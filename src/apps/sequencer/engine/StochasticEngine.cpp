@@ -160,6 +160,7 @@ static float evalStepNote(const StochasticSequence::Step &step, int probabilityB
 void StochasticEngine::reset() {
     _freeRelativeTick = 0;
     resetMuxClock();
+    muxLoopStop();
     _muxStepIndex = 0;
     _sequenceState.reset();
     _currentStep = -1;
@@ -188,6 +189,7 @@ void StochasticEngine::releaseGates() {
 void StochasticEngine::restart() {
     _freeRelativeTick = 0;
     resetMuxClock();
+    muxLoopStop();
     _muxStepIndex = 0;
     _sequenceState.reset();
     _currentStep = -1;
@@ -208,11 +210,15 @@ TrackEngine::TickResult StochasticEngine::tick(uint32_t tick) {
                 // linked to a mux clocked track: count steps, hold while frozen
                 if (muxFrozen() && _muxStepIndex > 0) {
                     retriggerHeldStep(tick, linkData->divisor);
+                    _muxStepIndex += freezeJumpAhead() ? 1 : 0;
                 } else {
                     recordStep(tick, linkData->divisor);
                     triggerStep(tick, linkData->divisor);
                     ++_muxStepIndex;
                 }
+            } else if (muxFrozen() && _currentStep >= 0) {
+                retriggerHeldStep(tick, linkData->divisor);
+                _loop.held += freezeJumpAhead() ? 0 : 1;
             } else {
                 recordStep(tick, linkData->divisor);
                 triggerStep(tick, linkData->divisor);
@@ -224,8 +230,9 @@ TrackEngine::TickResult StochasticEngine::tick(uint32_t tick) {
         uint32_t interval = _muxInterval;
 
         if (muxStep == MuxStep::Hold && _muxStepIndex > 0) {
-            // freeze: position stays put, CV holds, the held step's gate is retriggered
+            // freeze: position stays put, CV holds, the held step's gate is retriggered (jump ahead: steps count on)
             retriggerHeldStep(tick, interval);
+            _muxStepIndex += freezeJumpAhead() ? 1 : 0;
         } else if (muxStep != MuxStep::None) {
             if (sequence.useLoop()) {
                 _sequenceState.calculateNextStepAligned(
@@ -267,11 +274,16 @@ TrackEngine::TickResult StochasticEngine::tick(uint32_t tick) {
         
         switch (_stochasticTrack.playMode()) {
         case Types::PlayMode::Aligned: {
-            if (relativeTick % divisor == 0) {
-               
+            // freeze (doc/PATTERN_SYNC_SPEC.md, 5): counted in the track's own steps
+            bool atStep = relativeTick % divisor == 0;
+            if (atStep && muxFrozen() && relativeTick > 0) {
+                retriggerHeldStep(tick, divisor);
+                _loop.held += freezeJumpAhead() ? 0 : 1;
+            } else if (atStep) {
+                int absoluteStep = std::max(0, int(relativeTick / divisor) - _loop.held);
                 if (sequence.useLoop()) {
                     _sequenceState.calculateNextStepAligned(
-                            relativeTick / divisor,
+                            absoluteStep,
                             sequence.runMode(),
                             sequence.sequenceFirstStep(),
                             sequence.sequenceLastStep(),
@@ -279,7 +291,7 @@ TrackEngine::TickResult StochasticEngine::tick(uint32_t tick) {
                     );
                     triggerStep(tick, divisor, true);
                 } else {
-                    _sequenceState.advanceAligned(relativeTick / divisor, sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
+                    _sequenceState.advanceAligned(absoluteStep, sequence.runMode(), sequence.firstStep(), sequence.lastStep(), rng);
                      triggerStep(tick, divisor);
                 }
             }
@@ -431,7 +443,7 @@ void StochasticEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNext
     uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
     uint32_t relativeTick = resetDivisor == 0 ? ownTick(tick) : ownTick(tick) % resetDivisor;
     // when clocked by the mux section the interval varies, so steps are counted instead
-    uint32_t abstoluteStep = usesMuxClock() ? _muxStepIndex : relativeTick / divisor;
+    uint32_t abstoluteStep = usesMuxClock() ? _muxStepIndex : std::max(0, int(relativeTick / divisor) - _loop.held);
     
     _index = abstoluteStep % sequence.sequenceLength();
 

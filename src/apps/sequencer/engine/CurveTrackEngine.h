@@ -54,6 +54,8 @@ private:
     // gateOnly: retrigger the gate pattern without re-evaluating the step (used while the mux section is frozen)
     void triggerStep(uint32_t tick, uint32_t divisor, bool gateOnly = false);
     void updateOutput(uint32_t relativeTick, uint32_t divisor);
+    // a step pulse while frozen: retriggers the held step's gates or plays the loop
+    void holdStep(uint32_t tick, uint32_t interval);
 
     bool isRecording() const;
     void updateRecordValue();
@@ -74,7 +76,7 @@ private:
     SequenceState _sequenceState;
     int _currentStep;
     float _currentStepFraction;
-    // position within the current step when clocked by the mux section (stops while frozen)
+    // position within the current step (stops while frozen)
     uint32_t _muxPhase = 0;
     bool _shapeVariation;
     CurveTrack::FillMode _fillMode;
