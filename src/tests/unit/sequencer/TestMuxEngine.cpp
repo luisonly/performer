@@ -4648,12 +4648,14 @@ UNIT_TEST("MuxEngine") {
     CASE("mux ext: settings, conflict when in and out share port and channel, version 51 loads off") {
         MuxMidiConfig midi;
         midi.clear();
-        expectFalse(midi.extMuxIn());
+        expectTrue(midi.extMuxIn());
         expectFalse(midi.extFreezeToMux());
-        midi.setExtMuxIn(true);
-        expectTrue(midi.extEchoRisk());     // defaults: both MIDI, channel 15
+        expectFalse(midi.extEchoRisk(false));    // defaults: both MIDI (separate jacks), channel 15
+        midi.setInPort(MuxMidiConfig::Port::Usb);
+        midi.setOutPort(MuxMidiConfig::Port::Both);
+        expectTrue(midi.extEchoRisk(false));
         midi.setOutChannel(3);
-        expectFalse(midi.extEchoRisk());
+        expectFalse(midi.extEchoRisk(false));
         Track track;
         track.clear();
         expectTrue(track.clockSource() == Track::ClockSource::Mux);
@@ -4663,5 +4665,73 @@ UNIT_TEST("MuxEngine") {
         FixedStringBuilder<16> str;
         track.printClockSource(str);
         expectEqual((const char *)str, "Mux Ext");
+    }
+
+    // doc/PATTERN_SYNC_SPEC.md, 7: every clock mode x every clock source, alone and mixed. Three clocks at different rates
+    // for 3 s: the unit's tempo (160 BPM, 1/16 = 93.75 ms), MIDI clock (125 BPM, 1/16 = 120 ms), received clock notes (150 ms).
+    // Track sources run at 1/8.
+    typedef Track::ClockSource Source;
+    auto clockCase = [] (ClockSetup::Mode mode, std::vector<Source> sources) {
+        Harness &h = harness();
+        h.project().clear();
+        h.setupNoteTracks();
+        h.project().setTempo(160.f);
+        h.project().clockSetup().setMode(mode);
+        for (size_t t = 0; t < sources.size(); ++t) {
+            h.project().track(t).setClockSource(sources[t]);
+            h.project().noteSequence(t, 0).setDivisor(24);
+        }
+        h.engine().clockStop();
+        h.simulator->wait(20);
+        if (mode == ClockSetup::Mode::Master) {
+            h.engine().clockStart();
+        } else {
+            h.simulator->sendMidi(0, MidiMessage(MidiMessage::Start));
+        }
+        std::vector<int> count(sources.size(), 0), last(sources.size(), -1);
+        for (int ms = 0; ms < 3000; ++ms) {
+            // MIDI clock is sent in every mode, only Slave uses it
+            if (ms % 20 == 0) h.simulator->sendMidi(0, MidiMessage(MidiMessage::Tick));
+            if (ms % 150 == 10) h.simulator->sendMidi(0, MidiMessage::makeNoteOn(14, 13, 127));
+            if (ms % 150 == 60) h.simulator->sendMidi(0, MidiMessage::makeNoteOff(14, 13));
+            h.simulator->wait(1);
+            for (size_t t = 0; t < sources.size(); ++t) {
+                int step = h.trackEngine(t).as<NoteTrackEngine>().currentStep();
+                if (step >= 0 && step != last[t]) ++count[t];
+                last[t] = step;
+            }
+        }
+        if (mode == ClockSetup::Mode::Master) {
+            h.engine().clockStop();
+        } else {
+            h.simulator->sendMidi(0, MidiMessage(MidiMessage::Stop));
+        }
+        h.simulator->wait(20);
+        h.project().clear();
+        h.simulator->wait(20);
+        return count;
+    };
+    auto expectClockCase = [&] (ClockSetup::Mode mode, int mux, int ext, int track) {
+        auto near = [] (int a, int b) { return std::abs(a - b) <= 1; };
+        int alone[] = { clockCase(mode, { Source::Mux })[0], clockCase(mode, { Source::MuxExt })[0], clockCase(mode, { Source::Track })[0] };
+        auto mixed = clockCase(mode, { Source::Mux, Source::MuxExt, Source::Track });
+        printf("alone %d %d %d, mixed %d %d %d\n", alone[0], alone[1], alone[2], mixed[0], mixed[1], mixed[2]);
+        int expected[] = { mux, ext, track };
+        for (int i = 0; i < 3; ++i) {
+            expectTrue(near(alone[i], expected[i]));
+            expectTrue(near(mixed[i], expected[i]));
+        }
+    };
+
+    CASE("clock sources in Master: Mux and Track follow the tempo, Mux Ext the received notes, alone and mixed") {
+        expectClockCase(ClockSetup::Mode::Master, 32, 20, 16);
+    }
+
+    CASE("clock sources in Slave: Mux and Track follow the MIDI clock, Mux Ext the received notes, alone and mixed") {
+        expectClockCase(ClockSetup::Mode::Slave, 25, 20, 13);
+    }
+
+    CASE("clock sources in MuxSlave: Mux and Mux Ext follow the received notes, Track the unit's own tempo") {
+        expectClockCase(ClockSetup::Mode::MuxSlave, 20, 20, 16);
     }
 }

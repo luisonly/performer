@@ -403,9 +403,10 @@ public:
     void editExtFreezeToMux(int value, bool shift) { setExtFreezeToMux(value > 0); }
     void printExtFreezeToMux(StringBuilder &str) const { str(_extFreezeToMux ? "On" : "Off"); }
 
-    // ext mux in and mux midi out on the same channel and overlapping ports: the unit would hear its own notes
-    bool extEchoRisk() const {
-        return _extMuxIn && sendsInternal(false) && _inChannel == _outChannel && portsOverlap(_inPort, _outPort);
+    // ext mux in and mux midi out on the USB port and the same channel: the unit could hear its own notes (DIN in and
+    // out are separate jacks, and both are on by default)
+    bool extEchoRisk(bool muxSlave) const {
+        return !muxSlave && _extMuxIn && sendsInternal(false) && _inChannel == _outChannel && portMatches(_inPort, true) && portMatches(_outPort, true);
     }
 
     // received notes passed on to the USB port and channel they come from (DIN in and out are separate jacks)

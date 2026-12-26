@@ -182,7 +182,7 @@ void MuxMidiConfig::clear() {
     }
     _outLoopBaseNote = DefaultLoopBaseNote;
     _inLoopBaseNote = DefaultLoopBaseNote;
-    _extMuxIn = false;
+    _extMuxIn = true;
     _extFreezeToMux = false;
     _outSource = OutSource::Auto;
     clearOcta();

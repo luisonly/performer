@@ -1420,6 +1420,8 @@ UNIT_TEST("MuxSection") {
         expectTrue(midi.outSource() == MuxMidiConfig::OutSource::Auto);
         expectTrue(midi.sendsInternal(false) && !midi.sendsMirror(false));
         expectTrue(!midi.sendsInternal(true) && midi.sendsMirror(true));
+        expectTrue(midi.extMuxIn());    // on in new projects
+        midi.setExtMuxIn(false);
         midi.setOutSource(MuxMidiConfig::OutSource::ExtMirror);
         expectTrue(!midi.sendsInternal(false) && !midi.sendsMirror(false) && midi.sendsMirror(true));
         midi.setExtMuxIn(true);

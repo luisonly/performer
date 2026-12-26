@@ -198,7 +198,7 @@ public:
             report.add("SameNote", -1);
         }
 
-        if (midi.extEchoRisk()) {
+        if (midi.extEchoRisk(project.clockSetup().mode() == ClockSetup::Mode::MuxSlave)) {
             report.add("ExtEcho", -1);
         }
 
