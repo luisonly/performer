@@ -7,9 +7,9 @@ Snapshot: 2026-12-26. Written so that an AI assistant or a person with no earlie
 - **What it is:** custom firmware for the Westlicht PER|FORMER, an 8-track Eurorack sequencer (STM32F405). C++11, with a desktop simulator.
 - **Based on:** the mebitek fork (`mebitek/performer`, git remote `upstream`).
 - **Our repository:** https://github.com/luisonly/performer, branch **`my-changes`** (git remote `origin`).
-- **State:** every feature specified so far is implemented and committed, up to commit `6c9c7d7b` (pattern sync, freeze and reset for all tracks). No pull request is open.
+- **State:** every feature specified so far is implemented and committed, up to commit `69c324fe` (Frz2, freeze sources per track, NORST). No pull request is open.
 - **Checks:** the simulator test suites pass and the STM32 release builds.
-- **Not done:** the newest work (sections 3 and 3b) has **not been tried on hardware**.
+- **Not done:** the newest work (sections 3, 3a and 3b) has **not been tried on hardware**.
 - **Biggest constraint:** RAM is almost used up (section 6).
 
 ## 2. Main ideas and terms
@@ -17,9 +17,9 @@ Snapshot: 2026-12-26. Written so that an AI assistant or a person with no earlie
 - **Mux section:** a master sequencer inside the unit, made of two sequences stored per pattern:
   - **Clock Speed:** each step sets how fast the following tracks advance (1 unit = 1/96 note; default 6 = 1/16).
   - **Freeze:** each step can freeze the following tracks, with a probability, a Loop length (1-8) and Repeats.
-- **Clock Source (per track):** `Mux` (default), `Track` (own divisor) or `Mux Ext` (Mux notes received over MIDI). Tracks on `Track` ignore the clock speed, but they do freeze, loop and reset (section 3).
+- **Clock Source (per track):** `Mux` (default), `Track` (own divisor) or `Mux Ext` (Mux notes received over MIDI). Tracks on `Track` ignore the clock speed, but they do freeze, loop and reset (section 3a).
 - **Mux Div (per track):** the track advances once every N Mux pulses.
-- **Freeze / loop:** loop 1 holds the current step and keeps retriggering its gate. Loops of 2-8 replay the last steps. What happens afterwards is set with Freeze Return: Jump Ahead (default) or Resume (section 3).
+- **Freeze / loop:** loop 1 holds the current step and keeps retriggering its gate. Loops of 2-8 replay the last steps. What happens afterwards is set with Freeze Return: Jump Ahead (default) or Resume (section 3a).
 - **MuxSlave:** a clock mode in which the unit follows another unit's Mux through MIDI notes.
 - **VEL / MOD:** modulation curves for note tracks 1-4. VEL drives MIDI velocity, MOD drives a MIDI CC. MOD is shown as `MOD(Pitch)`, or `MOD(P)` where space is short.
 - **SD Random:** a page that randomizes the playing patterns of the selected tracks. Tracks 1-4 have to be Note tracks, 5-8 Curve tracks.
@@ -31,13 +31,42 @@ Snapshot: 2026-12-26. Written so that an AI assistant or a person with no earlie
 | 13 | Clock pulse |
 | 14 | Reset |
 | 15 | Freeze (tracks freeze, CLK OUT stops) |
-| 16 | Repeat (tracks freeze, CLK OUT keeps running) |
-| 24-31 | Loop length 1-8, sent before Freeze / Repeat |
+| 16 | Frz2: sent on top of Freeze / Repeat for freezes made with keys (section 3) |
+| 48 | Repeat (tracks freeze, CLK OUT keeps running). Was 16 before project version 60 |
+| 24-31 | Loop length 1-8, sent before Freeze / Repeat / Frz2 |
 | 32-47 | Select pattern 1-16 on all tracks |
 
 Octa Freeze uses CC 48, by default on channel 11, to and from an Octatrack crossfader. In and out are both off by default.
 
-## 3. Newest work: pattern sync, reset and freeze for all tracks (spec: `doc/PATTERN_SYNC_SPEC.md`)
+## 3. Newest work: Frz2, freeze sources per track, NORST (spec: `doc/FRZ2_NORST_SPEC.md`)
+
+| Commit | What | Project version |
+|---|---|---|
+| `4edddab9` | Storage and settings pages; the default Repeat note moves from 16 to 48 | 60 |
+| `0b64efe2` | Frz2 send, receive and mirror; freeze sources per track | - |
+| `69c324fe` | NORST on the Pattern page | - |
+
+New settings (defaults are the same for older projects):
+
+| Setting | Where | Default |
+|---|---|---|
+| Out Frz2 / In Frz2 (note) | Mux MIDI page | 16 (shown as E0) |
+| Frz2 Send: Off / Clk Stop Keys / All Keys | Mux MIDI page | Clk Stop Keys |
+| Int Frz: Freeze sequence, CV route Mux Freeze | Track page | On |
+| Manual Frz: live stutter, Beat Repeat, hold encoder | Track page | On |
+| Ext Frz: received Freeze and Repeat, Octa Freeze in | Track page | On |
+| Ext Frz2: received Frz2 | Track page | On |
+
+- **Frz2 is never sent alone:** always with Freeze or Repeat, after one shared loop note. A receiving track with Ext Frz off and Ext Frz2 on freezes only on the key freezes.
+- **Clk Stop Keys:** live stutter and hold encoder, while Freeze CLK OUT is Stop. **All Keys:** those two and Beat Repeat, always. With Freeze CLK OUT on Run, key freezes go out as Repeat, as before.
+- **CLK OUT on the receiving unit:** Frz2 stops it like Freeze, but it keeps running while a Repeat note is held with it (Beat Repeat with All Keys).
+- **The four switches only affect the track's own playback.** A freeze still stops CLK OUT, goes out over MIDI and holds the Clock Speed sequence (Freeze Mux Clk), even if every track ignores it.
+- **Bus Frz/Reset** stays the outer limit for received freezes; Ext Frz and Ext Frz2 switch tracks off within it. Octa Freeze isn't limited by it.
+- **Mux Ext tracks** ignore the unit's own freezes, so Int Frz and Manual Frz do nothing on them outside MuxSlave.
+- **Linked tracks** use the switches of the track they link to. MIDI/CV tracks have no switches.
+- **NORST:** hold F4 on the Pattern page while selecting a pattern, also with LATCH or SYNC. The change happens without reset, reset note or RST OUT pulse; the pattern note and the Hermod+ program change still go out. If other tracks change at the same moment without NORST, there is a reset. Selecting the same pattern with NORST does nothing. F4 is COMMIT while a snapshot is active. Not on the Launchpad.
+
+## 3a. Before that: pattern sync, reset and freeze for all tracks (spec: `doc/PATTERN_SYNC_SPEC.md`)
 
 | Commit | What | Project version |
 |---|---|---|
@@ -61,7 +90,7 @@ New settings:
 | Hermod+ Pat Out: Off / MIDI / USB | Mux MIDI page | Off |
 | Hermod+ Channel | Mux MIDI page | 16 |
 
-- **Reset on pattern change:** every track restarts at step 1 when the new pattern starts, also when the same pattern is selected again. The unit sends the reset note and pulses RST OUT. While stopped there is no reset note and no pulse.
+- **Reset on pattern change:** every track restarts at step 1 when the new pattern starts, also when the same pattern is selected again. The unit sends the reset note and pulses RST OUT. NORST (section 3) skips this for one change. While stopped there is no reset note and no pulse.
 - **Pattern notes out:** sent at the moment of the change, before the reset note, whenever Mux MIDI Out is on, also while stopped and also when only some tracks change. The value is the pattern of the lowest-numbered track that changes; for a song slot it is track 1's pattern.
 - **Pattern notes in:** work in every clock mode, on the In Channel. The unit can still change patterns by hand; the last change wins. Ignored while a snapshot is active.
 - **No echo:** received pattern changes and resets are passed on only by the mirror (Mux Out Source), once. The unit doesn't answer them with its own notes.
@@ -154,6 +183,7 @@ T = track button, S = step button.
 | Page + S14 / S15 on the Clock Speed page | Mux Reset / Freeze Mux Clk |
 | Page + S16 on the Clock Speed page | Reset on pattern change |
 | Page + S14 / S15 on the Freeze page | Freeze CLK OUT / Freeze Return |
+| Hold F4 on the Pattern page | NORST: change pattern without reset |
 
 Live stutter and Beat Repeat do nothing on a MuxSlave unit; it follows the master's notes.
 
@@ -161,7 +191,7 @@ Live stutter and Beat Repeat do nothing on a MuxSlave unit; it follows the maste
 
 | | State |
 |---|---|
-| Flash | 710 KB of 983 KB used |
+| Flash | 712 KB of 983 KB used |
 | Main RAM | 408 bytes left before the build fails |
 | CCM RAM | 176 bytes left before the build fails |
 
@@ -199,11 +229,11 @@ Main places in the code (`src/apps/sequencer/`):
 
 ## 8. Known limits and open points
 
-- **Hardware test pending** for everything in sections 3 and 3b. Check first: pattern changes while playing, a chain of two or three units, the Hermod+ program numbers, the new rows on the Mux MIDI page, CLK OUT during Beat Repeat.
-- **Back up the SD card first:** projects saved with version 59 won't load properly in older firmware.
+- **Hardware test pending** for everything in sections 3, 3a and 3b. Check first: pattern changes while playing, a chain of two or three units, the Hermod+ program numbers, the new rows on the Mux MIDI and Track pages, the NORST key, CLK OUT during Beat Repeat.
+- **Back up the SD card first:** projects saved with version 60 won't load properly in older firmware.
 - **Older projects:** VEL/MOD curves are converted as closely as possible, not exactly. Track rotation, stage repeats and run modes other than forward aren't matched.
-- **Older projects with loop notes covering note 16:** the Repeat note takes that note. The Conflicts row on the Mux MIDI page shows it.
-- **Chains:** every unit needs this firmware to understand the Repeat note.
+- **Older projects that already use note 16 or 48:** another control note on the same note wins over Repeat and Frz2, but Repeat and Frz2 win over loop and pattern notes. The Conflicts row on the Mux MIDI page shows it.
+- **Chains:** update every unit. Older firmware ignores the new Repeat note (48) and takes Frz2 (16) for Repeat.
 - **MuxSlave with Clock Tx on:** it forwards Start/Stop but sends MIDI clock at its own tempo.
 - **Shift + Page** also opens the INIT menu behind the stutter / repeat display. Accepted.
 - **Negative gate offset:** on a track on its own clock, a step with a negative gate offset can sound early once when a freeze starts.
@@ -219,7 +249,7 @@ Main places in the code (`src/apps/sequencer/`):
 For a new spec, please:
 
 - check shortcuts, MIDI notes and CCs against sections 2 and 5
-- state defaults for new projects **and** for older projects (each storage change needs a new project version; the next one is 60)
+- state defaults for new projects **and** for older projects (each storage change needs a new project version; the next one is 61)
 - say what should happen in MuxSlave mode and with Mux Ext tracks
 - keep RAM use minimal and ask for a RAM report first
 - include test scenarios
