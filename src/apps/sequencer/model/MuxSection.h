@@ -281,6 +281,7 @@ public:
         Reset,
         Freeze,
         Repeat,     // a freeze that keeps CLK OUT running (doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7)
+        Freeze2,    // sent on top of freeze / repeat for freezes made with keys (doc/FRZ2_NORST_SPEC.md, 1)
         ControlCount
     };
 
@@ -290,16 +291,18 @@ public:
         case Reset:         return "Reset";
         case Freeze:        return "Freeze";
         case Repeat:        return "Repeat";
+        case Freeze2:       return "Frz2";
         case ControlCount:  break;
         }
         return nullptr;
     }
 
-    // defaults (doc/GATE_FREEZE_SPEC.md, 4): mux midi out on, channel 15, C#0 / D0 / D#0 / E0
-    // (MIDI notes 13 / 14 / 15 / 16 with the firmware's octave convention, C4 = 60)
+    // defaults (doc/GATE_FREEZE_SPEC.md, 4): mux midi out on, channel 15, C#0 / D0 / D#0, repeat C3, frz2 E0
+    // (MIDI notes 13 / 14 / 15 / 48 / 16 with the firmware's octave convention, C4 = 60)
     static constexpr bool DefaultSendEnabled = true;
     static constexpr int DefaultChannel = 14; // 0-based
-    static constexpr int DefaultNotes[ControlCount] = { 13, 14, 15, 16 };
+    static constexpr int DefaultNotes[ControlCount] = { 13, 14, 15, 48, 16 };
+    static constexpr int OldRepeatNote = 16;    // default before Version60
 
     static void printChannel(StringBuilder &str, int channel) { str("%d", channel + 1); }
     static void printNote(StringBuilder &str, int note) {
@@ -374,6 +377,29 @@ public:
     void setInNote(Control control, int note) { _inNotes[control] = clamp(note, 0, 127); }
     void editInNote(Control control, int value, bool shift) { setInNote(control, inNote(control) + value * (shift ? 12 : 1)); }
     void printInNote(Control control, StringBuilder &str) const { printNote(str, inNote(control)); }
+
+    // which of the unit's own freezes also send the frz2 note, always together with freeze / repeat
+    enum class Frz2Send : uint8_t {
+        Off,
+        ClkStopKeys,    // live stutter and manual freeze while they stop CLK OUT
+        AllKeys,        // live stutter, beat repeat and manual freeze
+        Last
+    };
+
+    static const char *frz2SendName(Frz2Send send) {
+        switch (send) {
+        case Frz2Send::Off:         return "Off";
+        case Frz2Send::ClkStopKeys: return "Clk Stop Keys";
+        case Frz2Send::AllKeys:     return "All Keys";
+        case Frz2Send::Last:        break;
+        }
+        return nullptr;
+    }
+
+    Frz2Send frz2Send() const { return Frz2Send(_frz2Send); }
+    void setFrz2Send(Frz2Send send) { _frz2Send = int(ModelUtils::clampedEnum(send)); }
+    void editFrz2Send(int value, bool shift) { setFrz2Send(ModelUtils::adjustedEnum(frz2Send(), value)); }
+    void printFrz2Send(StringBuilder &str) const { str(frz2SendName(frz2Send())); }
 
     // loop length notes (doc/STUTTER_LOOP_SPEC.md, 5): base + 0 .. base + 7 = loop of 1 .. 8 steps, sent before the
     // freeze note on (and on every new loop while frozen), on the send channel / port; received on the receive ones
@@ -534,7 +560,7 @@ public:
         return false;
     }
 
-    // a clock / reset / freeze / repeat note inside the loop note range (in or out): that loop length can't be sent / received
+    // a control note inside the loop note range (in or out): that loop length can't be sent / received
     bool loopNoteOverlap() const {
         for (int i = 0; i < ControlCount; ++i) {
             if ((_inNotes[i] >= _inLoopBaseNote && _inNotes[i] < _inLoopBaseNote + LoopNoteCount) ||
@@ -647,11 +673,9 @@ private:
     Port _inPort;
     uint8_t _inChannel;
     uint8_t _inNotes[ControlCount];
-    bool _octaInEnabled;
     Port _octaInPort;
     uint8_t _octaInChannel;
     uint8_t _octaThreshold;
-    bool _octaOutEnabled;
     Port _octaOutPort;
     uint8_t _octaOutChannel;
     uint8_t _octaOutValue;
@@ -663,6 +687,9 @@ private:
     uint8_t _songPatternChange : 1;
     uint8_t _hermodOut : 2;
     uint8_t _hermodChannel : 4;
+    uint8_t _frz2Send : 2;
+    uint8_t _octaInEnabled : 1;
+    uint8_t _octaOutEnabled : 1;
 };
 
 class MuxSection {

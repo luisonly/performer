@@ -177,6 +177,9 @@ enum ProjectVersion {
     // MuxSection::resetOnPatternChange, freezeReturn
     Version59 = 59,
 
+    // added Track freeze sources, MuxMidiConfig frz2 notes / frz2 send; the default repeat note moved from 16 to 48
+    Version60 = 60,
+
     // automatically derive latest version
     Last,
     Latest = Last - 1,

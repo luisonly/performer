@@ -12,6 +12,7 @@
 // Wraps a track mode specific list model and appends the mux section rows
 // (Clock Source, Mux Div), which belong to Track and are shared by all step based track modes.
 // Note tracks 1-4 also get Midi CC (the CC number of their MOD curve, stored in the VelModSection) below Mux Div.
+// The last four rows switch the freeze sources of the track on and off (doc/FRZ2_NORST_SPEC.md, 2).
 // The rows are appended so the row indices of the wrapped model stay unchanged.
 class MuxTrackListModel : public RoutableListModel {
 public:
@@ -19,6 +20,11 @@ public:
         ClockSource,
         MuxDiv,
         MidiCc,
+        // freezes the track lets through, same order as Track::FreezeSource
+        IntFreeze,
+        ManualFreeze,
+        ExtFreeze,
+        ExtFreeze2,
         MuxLast
     };
 
@@ -45,7 +51,7 @@ public:
             _base->cell(row, column, str);
             return;
         }
-        auto item = MuxItem(row - _base->rows());
+        auto item = muxItem(row);
         if (column == 0) {
             str(itemName(item));
         } else if (column == 1) {
@@ -64,6 +70,12 @@ public:
             case MidiCc:
                 str("%d", _velMod->midiCc(_track->trackIndex()));
                 break;
+            case IntFreeze:
+            case ManualFreeze:
+            case ExtFreeze:
+            case ExtFreeze2:
+                str(_track->freezeSource(freezeSource(item)) ? "On" : "Off");
+                break;
             case MuxLast:
                 break;
             }
@@ -78,7 +90,7 @@ public:
         if (column != 1) {
             return;
         }
-        switch (MuxItem(row - _base->rows())) {
+        switch (muxItem(row)) {
         case ClockSource:
             _track->editClockSource(value, shift);
             break;
@@ -87,6 +99,12 @@ public:
             break;
         case MidiCc:
             _velMod->editMidiCc(_track->trackIndex(), value, shift);
+            break;
+        case IntFreeze:
+        case ManualFreeze:
+        case ExtFreeze:
+        case ExtFreeze2:
+            _track->setFreezeSource(freezeSource(muxItem(row)), value > 0);
             break;
         case MuxLast:
             break;
@@ -97,13 +115,18 @@ public:
         if (row < _base->rows()) {
             return _base->indexedCount(row);
         }
-        switch (MuxItem(row - _base->rows())) {
+        switch (muxItem(row)) {
         case ClockSource:
             return int(Track::ClockSource::Last);
         case MuxDiv:
             return Track::MuxDivMax;
         case MidiCc:
             return 128;
+        case IntFreeze:
+        case ManualFreeze:
+        case ExtFreeze:
+        case ExtFreeze2:
+            return 2;
         case MuxLast:
             break;
         }
@@ -114,13 +137,18 @@ public:
         if (row < _base->rows()) {
             return _base->indexed(row);
         }
-        switch (MuxItem(row - _base->rows())) {
+        switch (muxItem(row)) {
         case ClockSource:
             return int(_track->clockSource());
         case MuxDiv:
             return _track->muxDiv() - 1;
         case MidiCc:
             return _velMod->midiCc(_track->trackIndex());
+        case IntFreeze:
+        case ManualFreeze:
+        case ExtFreeze:
+        case ExtFreeze2:
+            return _track->freezeSource(freezeSource(muxItem(row))) ? 1 : 0;
         case MuxLast:
             break;
         }
@@ -135,7 +163,7 @@ public:
         if (index < 0 || index >= indexedCount(row)) {
             return;
         }
-        switch (MuxItem(row - _base->rows())) {
+        switch (muxItem(row)) {
         case ClockSource:
             _track->setClockSource(Track::ClockSource(index));
             break;
@@ -144,6 +172,12 @@ public:
             break;
         case MidiCc:
             _velMod->setMidiCc(_track->trackIndex(), index);
+            break;
+        case IntFreeze:
+        case ManualFreeze:
+        case ExtFreeze:
+        case ExtFreeze2:
+            _track->setFreezeSource(freezeSource(muxItem(row)), index == 1);
             break;
         case MuxLast:
             break;
@@ -167,6 +201,11 @@ private:
         case ClockSource:   return "Clock Source";
         case MuxDiv:        return "Mux Div";
         case MidiCc:        return "Midi CC";
+        case IntFreeze:
+        case ManualFreeze:
+        case ExtFreeze:
+        case ExtFreeze2:
+            return Track::freezeSourceName(freezeSource(item));
         case MuxLast:       break;
         }
         return nullptr;
@@ -177,8 +216,20 @@ private:
         if (_track->trackMode() == Track::TrackMode::MidiCv) {
             return 0;
         }
-        bool velMod = _track->trackMode() == Track::TrackMode::Note && VelModSection::hasTrack(_track->trackIndex());
-        return velMod ? int(MuxLast) : int(MidiCc);
+        return hasMidiCc() ? int(MuxLast) : int(MuxLast) - 1;
+    }
+
+    bool hasMidiCc() const {
+        return _track->trackMode() == Track::TrackMode::Note && VelModSection::hasTrack(_track->trackIndex());
+    }
+
+    MuxItem muxItem(int row) const {
+        int index = row - _base->rows();
+        return MuxItem(index >= MidiCc && !hasMidiCc() ? index + 1 : index);
+    }
+
+    static Track::FreezeSource freezeSource(MuxItem item) {
+        return Track::FreezeSource(int(item) - int(IntFreeze));
     }
 
     RoutableListModel *_base = nullptr;

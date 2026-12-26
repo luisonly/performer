@@ -77,6 +77,30 @@ public:
         return nullptr;
     }
 
+    // freezes this track lets through (doc/FRZ2_NORST_SPEC.md, 2). They only affect the track's own playback, linked
+    // tracks use the settings of the track they link to.
+    enum class FreezeSource : uint8_t {
+        Int,        // freeze sequence, Mux Freeze route
+        Manual,     // live stutter, beat repeat, manual freeze
+        Ext,        // received freeze and repeat notes, octa freeze in
+        Ext2,       // received frz2 notes
+        Last
+    };
+
+    static constexpr uint8_t freezeBit(FreezeSource source) { return 1 << int(source); }
+    static constexpr uint8_t AllFreezeSources = (1 << int(FreezeSource::Last)) - 1;
+
+    static const char *freezeSourceName(FreezeSource source) {
+        switch (source) {
+        case FreezeSource::Int:     return "Int Frz";
+        case FreezeSource::Manual:  return "Manual Frz";
+        case FreezeSource::Ext:     return "Ext Frz";
+        case FreezeSource::Ext2:    return "Ext Frz2";
+        case FreezeSource::Last:    break;
+        }
+        return nullptr;
+    }
+
     static constexpr int MuxDivMin = 1;
     static constexpr int MuxDivMax = 16;
 
@@ -172,6 +196,14 @@ public:
         str("%d", muxDiv());
     }
 
+    // freezeSources (bit mask)
+
+    uint8_t freezeSources() const { return _freezeSources; }
+    bool freezeSource(FreezeSource source) const { return _freezeSources & freezeBit(source); }
+    void setFreezeSource(FreezeSource source, bool on) {
+        _freezeSources = on ? (_freezeSources | freezeBit(source)) : (_freezeSources & ~freezeBit(source));
+    }
+
     // noteTrack
 
     const NoteTrack &noteTrack() const { SANITIZE_TRACK_MODE(_trackMode, TrackMode::Note); return *_track.note; }
@@ -220,6 +252,7 @@ public:
         _linkTrack = other._linkTrack;
         _clockSource = other._clockSource;
         _muxDiv = other._muxDiv;
+        _freezeSources = other._freezeSources;
         _container = other._container;
         setContainerTrackIndex(_trackIndex);
         return *this;
@@ -245,6 +278,7 @@ private:
     int8_t _linkTrack;
     ClockSource _clockSource;
     Routable<uint8_t> _muxDiv;
+    uint8_t _freezeSources = AllFreezeSources;
 
     Container<NoteTrack, CurveTrack, MidiCvTrack, StochasticTrack, LogicTrack, ArpTrack> _container;
     union {

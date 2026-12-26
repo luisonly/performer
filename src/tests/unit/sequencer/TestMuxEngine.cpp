@@ -4447,7 +4447,7 @@ UNIT_TEST("MuxEngine") {
     }
 
     // doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7: freeze (CLK OUT stops) and repeat (CLK OUT keeps running)
-    constexpr int RepeatNote = 16;
+    constexpr int RepeatNote = 48;
     // note ons / offs other than clock notes on a port: note, negative for an off
     auto heldNotes = [&] (const Harness &h, int port) {
         std::vector<int> result;

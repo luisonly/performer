@@ -7,6 +7,7 @@ void Track::clear() {
     _linkTrack = -1;
     setClockSource(ClockSource::Mux);
     setMuxDiv(1);
+    _freezeSources = AllFreezeSources;
 
     initContainer();
 }
@@ -106,6 +107,7 @@ void Track::write(VersionedSerializedWriter &writer) const {
     writer.write(_linkTrack);
     writer.write(_clockSource);
     writer.write(_muxDiv.base);
+    writer.write(_freezeSources);
 
     switch (_trackMode) {
     case TrackMode::Note:
@@ -145,6 +147,9 @@ void Track::read(VersionedSerializedReader &reader) {
         setClockSource(_clockSource);
         setMuxDiv(_muxDiv.base);
     }
+    _freezeSources = AllFreezeSources;
+    reader.read(_freezeSources, ProjectVersion::Version60);
+    _freezeSources &= AllFreezeSources;
 
     initContainer();
 

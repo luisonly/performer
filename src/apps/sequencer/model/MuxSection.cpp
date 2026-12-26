@@ -161,6 +161,7 @@ void MuxFreezeSequence::read(VersionedSerializedReader &reader) {
 //----------------------------------------
 
 constexpr int MuxMidiConfig::DefaultNotes[MuxMidiConfig::ControlCount];
+constexpr int MuxMidiConfig::OldRepeatNote;
 constexpr int MuxMidiConfig::OctaCC;
 constexpr int MuxMidiConfig::DefaultLoopBaseNote;
 constexpr int MuxMidiConfig::LoopNoteCount;
@@ -185,6 +186,7 @@ void MuxMidiConfig::clear() {
     _extMuxIn = true;
     _busScope = BusScope::AllTracks;
     _outSource = OutSource::Auto;
+    setFrz2Send(Frz2Send::ClkStopKeys);
     clearOcta();
     clearPatternSync();
 }
@@ -210,7 +212,7 @@ void MuxMidiConfig::clearOcta() {
     _octaOutRelease = DefaultOctaOutRelease;
 }
 
-// clock, reset and freeze note (the repeat note came later and is stored at the end)
+// clock, reset and freeze note (the repeat and frz2 notes came later and are stored at the end)
 static void writeNotes(VersionedSerializedWriter &writer, const uint8_t *notes) {
     for (int i = 0; i < MuxMidiConfig::Repeat; ++i) {
         writer.write(notes[i]);
@@ -231,11 +233,11 @@ void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(_inPort);
     writer.write(_inChannel);
     writeNotes(writer, _inNotes);
-    writer.write(_octaInEnabled);
+    writer.write(uint8_t(_octaInEnabled));
     writer.write(_octaInPort);
     writer.write(_octaInChannel);
     writer.write(_octaThreshold);
-    writer.write(_octaOutEnabled);
+    writer.write(uint8_t(_octaOutEnabled));
     writer.write(_octaOutPort);
     writer.write(_octaOutChannel);
     writer.write(_octaOutValue);
@@ -253,6 +255,9 @@ void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(uint8_t(_songPatternChange));
     writer.write(uint8_t(_hermodOut));
     writer.write(uint8_t(_hermodChannel));
+    writer.write(_outNotes[Freeze2]);
+    writer.write(_inNotes[Freeze2]);
+    writer.write(uint8_t(_frz2Send));
 }
 
 void MuxMidiConfig::read(VersionedSerializedReader &reader) {
@@ -265,11 +270,14 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     readNotes(reader, _inNotes);
     // octa freeze added in Version47, older projects load the defaults (both off)
     if (reader.dataVersion() >= ProjectVersion::Version47) {
-        reader.read(_octaInEnabled);
+        uint8_t enabled;
+        reader.read(enabled);
+        _octaInEnabled = enabled != 0;
         reader.read(_octaInPort);
         reader.read(_octaInChannel);
         reader.read(_octaThreshold);
-        reader.read(_octaOutEnabled);
+        reader.read(enabled);
+        _octaOutEnabled = enabled != 0;
         reader.read(_octaOutPort);
         reader.read(_octaOutChannel);
         reader.read(_octaOutValue);
@@ -311,7 +319,7 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     } else {
         _outSource = OutSource::Internal;
     }
-    // repeat notes added in Version57, older projects get the default (E0)
+    // repeat notes added in Version57, older projects get the default
     if (reader.dataVersion() >= ProjectVersion::Version57) {
         reader.read(_outNotes[Repeat]);
         reader.read(_inNotes[Repeat]);
@@ -335,6 +343,22 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
         setHermodOut(PatternPort(value));
         reader.read(value);
         setHermodChannel(value);
+    }
+    // frz2 added in Version60. It took the old default note of repeat, which moves to its new default
+    if (reader.dataVersion() >= ProjectVersion::Version60) {
+        reader.read(_outNotes[Freeze2]);
+        reader.read(_inNotes[Freeze2]);
+        uint8_t value;
+        reader.read(value);
+        setFrz2Send(Frz2Send(value));
+    } else {
+        for (uint8_t *notes : { _outNotes, _inNotes }) {
+            notes[Freeze2] = DefaultNotes[Freeze2];
+            if (notes[Repeat] == OldRepeatNote) {
+                notes[Repeat] = DefaultNotes[Repeat];
+            }
+        }
+        setFrz2Send(Frz2Send::ClkStopKeys);
     }
 
     // sanitize

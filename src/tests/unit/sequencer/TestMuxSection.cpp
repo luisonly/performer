@@ -533,6 +533,9 @@ UNIT_TEST("MuxSection") {
         project.track(4).midiCvTrack().setLowNote(36);
         expectEqual(MuxMidiListModel::conflicts(project).count, 1);
         project.muxSection().midi().setPatternIn(MuxMidiConfig::PatternPort::Usb);
+        // (48 is the repeat note)
+        expectEqual(MuxMidiListModel::conflicts(project).count, 1);
+        project.track(4).midiCvTrack().setLowNote(49);
         expectEqual(MuxMidiListModel::conflicts(project).count, 0);
         project.track(4).midiCvTrack().setLowNote(0);
         // USB only receive -> the MIDI port track does not conflict
@@ -1124,7 +1127,7 @@ UNIT_TEST("MuxSection") {
         base.setTrack(track.noteTrack());
         list.set(base, track, project.velMod());
         int muxDivRow = base.rows() + 1;
-        expectEqual(list.rows(), base.rows() + 3);
+        expectEqual(list.rows(), base.rows() + 7);
         expectEqual(name(muxDivRow), std::string("Mux Div"));
         expectEqual(name(muxDivRow + 1), std::string("Midi CC"));
         expectEqual(value(muxDivRow + 1), std::string("1"));
@@ -1138,7 +1141,113 @@ UNIT_TEST("MuxSection") {
         auto &track5 = project.track(4);
         base.setTrack(track5.noteTrack());
         list.set(base, track5, project.velMod());
-        expectEqual(list.rows(), base.rows() + 2);
+        expectEqual(list.rows(), base.rows() + 6);
+
+        // freeze sources: the last four rows, one bit each, on by default
+        const char *names[] = { "Int Frz", "Manual Frz", "Ext Frz", "Ext Frz2" };
+        for (int t : { 0, 4 }) {
+            auto &noteTrack = project.track(t);
+            base.setTrack(noteTrack.noteTrack());
+            list.set(base, noteTrack, project.velMod());
+            for (int i = 0; i < 4; ++i) {
+                int row = list.rows() - 4 + i;
+                expectEqual(name(row), std::string(names[i]));
+                expectEqual(value(row), std::string("On"));
+                expectEqual(list.indexedCount(row), 2);
+                list.edit(row, 1, -1, false);
+                expectEqual(value(row), std::string("Off"));
+                expectEqual(int(noteTrack.freezeSources()), 15 & ~(1 << i));
+                expectEqual(list.indexed(row), 0);
+                list.setIndexed(row, 1);
+                expectEqual(int(noteTrack.freezeSources()), 15);
+            }
+        }
+        expectEqual(name(base.rows() + 1), std::string("Mux Div"));
+        project.clear();
+    }
+
+    CASE("frz2 and freeze sources: defaults, round trip, version 59 loads repeat 16 as 48, other repeat notes stay") {
+        typedef MuxMidiConfig::Frz2Send Frz2Send;
+        auto &project = projectARef();
+        project.clear();
+        auto &section = project.muxSection();
+        auto &midi = section.midi();
+        expectTrue(midi.frz2Send() == Frz2Send::ClkStopKeys);
+        expectEqual(midi.outNote(MuxMidiConfig::Freeze2), 16);
+        expectEqual(midi.inNote(MuxMidiConfig::Freeze2), 16);
+        for (auto send : { Frz2Send::Off, Frz2Send::ClkStopKeys, Frz2Send::AllKeys }) {
+            for (bool latest : { true, false }) {
+                midi.setFrz2Send(send);
+                midi.setOutNote(MuxMidiConfig::Freeze2, 70);
+                midi.setInNote(MuxMidiConfig::Freeze2, 71);
+                midi.setOutNote(MuxMidiConfig::Repeat, 16);
+                midi.setInNote(MuxMidiConfig::Repeat, 60);
+                midi.setOctaInEnabled(true);
+                section.setFreezeClockRun(true);
+                section.setFreezeJumpAhead(false);
+                auto version = latest ? ProjectVersion::Latest : ProjectVersion::Version59;
+                std::vector<uint8_t> buffer(256 * 1024);
+                MemoryWriter memoryWriter(buffer.data(), buffer.size());
+                VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+                section.write(writer);
+                if (!latest) {
+                    // a version 59 file has no frz2 bytes before the three last flags
+                    size_t size = memoryWriter.bytesWritten();
+                    for (int i = 0; i < 3; ++i) buffer[size - 6 + i] = buffer[size - 3 + i];
+                }
+                MemoryReader memoryReader(buffer.data(), buffer.size());
+                VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
+                static MuxSection b;
+                b.clear();
+                b.read(reader);
+                const auto &m = b.midi();
+                expectTrue(m.frz2Send() == (latest ? send : Frz2Send::ClkStopKeys));
+                expectEqual(m.outNote(MuxMidiConfig::Freeze2), latest ? 70 : 16);
+                expectEqual(m.inNote(MuxMidiConfig::Freeze2), latest ? 71 : 16);
+                expectEqual(m.outNote(MuxMidiConfig::Repeat), latest ? 16 : 48);
+                expectEqual(m.inNote(MuxMidiConfig::Repeat), 60);
+                expectTrue(m.octaInEnabled() && !m.octaOutEnabled());
+                expectTrue(b.freezeClockRun() && !b.freezeJumpAhead() && b.resetOnPatternChange());
+            }
+        }
+
+        // tracks
+        project.clear();
+        auto &track = project.track(2);
+        expectEqual(int(track.freezeSources()), int(Track::AllFreezeSources));
+        track.setFreezeSource(Track::FreezeSource::Manual, false);
+        track.setFreezeSource(Track::FreezeSource::Ext2, false);
+        track.setMuxDiv(5);
+        track.noteTrack().sequence(0).setLastStep(9);
+        for (bool latest : { true, false }) {
+            auto version = latest ? ProjectVersion::Latest : ProjectVersion::Version59;
+            std::vector<uint8_t> buffer(256 * 1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+            track.write(writer);
+            if (!latest) {
+                buffer.erase(buffer.begin() + 8);   // version, mode, link, clock source, mux div, freeze sources
+            }
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
+            auto &b = project.track(3);
+            b.read(reader);
+            expectEqual(int(b.freezeSources()), latest ? 5 : 15);
+            expectEqual(b.muxDiv(), 5);
+            // (the cut file doesn't match its sequence checksums)
+            if (latest) expectEqual(b.noteTrack().sequence(0).lastStep(), 9);
+        }
+
+        // conflicts, the older note wins
+        project.clear();
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        midi.setInNote(MuxMidiConfig::Freeze2, 15);
+        expectEqual((const char *)MuxMidiListModel::conflicts(project).first, "SameNote");
+        expectTrue(midi.inControl(15) == MuxMidiConfig::Freeze);
+        midi.setInNote(MuxMidiConfig::Freeze2, 26);
+        expectEqual((const char *)MuxMidiListModel::conflicts(project).first, "LoopNote");
+        midi.setInNote(MuxMidiConfig::Freeze2, 40);
+        expectEqual((const char *)MuxMidiListModel::conflicts(project).first, "PatNote");
         project.clear();
     }
 
@@ -1379,13 +1488,13 @@ UNIT_TEST("MuxSection") {
         project.clear();
     }
 
-    CASE("repeat note and freeze clk out: defaults, round trip, version 56 loads E0 / Stop; overlaps are reported") {
+    CASE("repeat note and freeze clk out: defaults, round trip, version 56 loads C3 / Stop; overlaps are reported") {
         auto &project = projectARef();
         project.clear();
         auto &section = project.muxSection();
         auto &midi = section.midi();
-        expectEqual(midi.outNote(MuxMidiConfig::Repeat), 16);
-        expectEqual(midi.inNote(MuxMidiConfig::Repeat), 16);
+        expectEqual(midi.outNote(MuxMidiConfig::Repeat), 48);
+        expectEqual(midi.inNote(MuxMidiConfig::Repeat), 48);
         expectEqual(MuxMidiListModel::conflicts(project).count, 0);
         midi.setInNote(MuxMidiConfig::Repeat, 13);
         expectEqual((const char *)MuxMidiListModel::conflicts(project).first, "SameNote");
@@ -1408,8 +1517,8 @@ UNIT_TEST("MuxSection") {
             static MuxSection b;
             b.clear();
             b.read(reader);
-            expectEqual(b.midi().inNote(MuxMidiConfig::Repeat), latest ? 50 : 16);
-            expectEqual(b.midi().outNote(MuxMidiConfig::Repeat), latest ? 51 : 16);
+            expectEqual(b.midi().inNote(MuxMidiConfig::Repeat), latest ? 50 : 48);
+            expectEqual(b.midi().outNote(MuxMidiConfig::Repeat), latest ? 51 : 48);
             expectEqual(b.midi().inNote(MuxMidiConfig::Freeze), 52);
             expectEqual(b.midi().outNote(MuxMidiConfig::Clock), 13);
             expectEqual(b.midi().outLoopBaseNote(), 70);
@@ -1453,9 +1562,9 @@ UNIT_TEST("MuxSection") {
             VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
             section.write(writer);
             if (!latest) {
-                // a version 58 file has neither the pattern sync bytes before freeze clk out nor the two flags after it
+                // a version 58 file has neither the pattern sync and frz2 bytes before freeze clk out nor the two flags after it
                 size_t size = memoryWriter.bytesWritten();
-                buffer[size - 9] = buffer[size - 3];
+                buffer[size - 12] = buffer[size - 3];
             }
             MemoryReader memoryReader(buffer.data(), buffer.size());
             VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
