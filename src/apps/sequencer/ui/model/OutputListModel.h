@@ -133,7 +133,7 @@ private:
                 }
                 break;
             case ControlSource:
-                if (!printUnavailable(str, "MOD", _output.modTrack())) {
+                if (!printUnavailable(str, "MOD(P)", _output.modTrack())) {
                     _output.printControlSource(str);
                 }
                 break;
@@ -189,7 +189,7 @@ private:
     // it sends nothing (MOD) or velocity 100 (VEL)
     bool printUnavailable(StringBuilder &str, const char *kind, int track) const {
         if (track >= 0 && _project.track(track).trackMode() != Track::TrackMode::Note) {
-            str("%s Trk %d n/a", kind, track + 1);
+            str("%s T%d n/a", kind, track + 1);
             return true;
         }
         return false;

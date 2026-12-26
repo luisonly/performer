@@ -212,7 +212,7 @@ public:
 
         void printControlSource(StringBuilder &str) const {
             if (modTrack() >= 0) {
-                str("MOD Track %d", modTrack() + 1);
+                str("MOD(P) Track %d", modTrack() + 1);
             } else if (!printTrackSource(str, controlSource())) {
             }
         }

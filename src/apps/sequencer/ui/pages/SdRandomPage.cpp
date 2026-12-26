@@ -132,7 +132,7 @@ bool SdRandomPage::describe(uint8_t tracks) {
         const auto &o = options.noteTrack(track);
         return (o.gates ? 1 : 0) | (o.notes ? 2 : 0) | (o.vel ? 4 : 0) | (o.mod ? 8 : 0);
     };
-    static const char *names[] = { "gates", "notes", "VEL", "MOD", "curves" };
+    static const char *names[] = { "gates", "notes", "VEL", "MOD(P)", "curves" };
 
     _confirmText.reset();
     _confirmText("Randomize?");

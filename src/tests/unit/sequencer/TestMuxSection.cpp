@@ -1087,7 +1087,7 @@ UNIT_TEST("MuxSection") {
         output.setControlNumber(10);
         output.setControlSource(O::ControlSource(7));
         list.edit(sourceRow, 1, 2, false);
-        expectEqual(value(sourceRow), std::string("MOD Track 2"));
+        expectEqual(value(sourceRow), std::string("MOD(P) Track 2"));
         expectEqual(value(numberRow), std::string("74 (Track 2)"));
         list.edit(numberRow, 1, 5, false);
         expectEqual(output.controlNumber(), 10);
@@ -1095,10 +1095,10 @@ UNIT_TEST("MuxSection") {
 
         // track 2 not a note track: n/a
         project.setTrackMode(1, Track::TrackMode::Curve);
-        expectEqual(value(sourceRow), std::string("MOD Trk 2 n/a"));
+        expectEqual(value(sourceRow), std::string("MOD(P) T2 n/a"));
         output.setEvent(O::Event::Note);
         output.setVelocitySource(O::VelocitySource(int(O::VelocitySource::FirstVelTrack) + 1));
-        expectEqual(value(velRow), std::string("VEL Trk 2 n/a"));
+        expectEqual(value(velRow), std::string("VEL T2 n/a"));
 
         // back to a track source: the output's own CC number again, editable
         output.setEvent(O::Event::ControlChange);

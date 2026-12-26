@@ -38,7 +38,7 @@ public:
     };
 
     static const char *kindName(Kind kind) {
-        return kind == Kind::Vel ? "VEL" : "MOD";
+        return kind == Kind::Vel ? "VEL" : "MOD(Pitch)";
     }
 
     // the five curve shapes VEL / MOD can use (stored in the steps)

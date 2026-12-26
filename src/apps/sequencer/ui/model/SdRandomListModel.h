@@ -131,7 +131,7 @@ private:
 
     void noteCell(NoteItem item, int column, StringBuilder &str) const {
         static const char *names[] = {
-            "Gates", "Gate Density", "Notes", "Base Note", "Note Spread", "VEL", "VEL Low", "VEL High", "MOD", "MOD Low", "MOD High"
+            "Gates", "Gate Density", "Notes", "Base Note", "Note Spread", "VEL", "VEL Low", "VEL High", "MOD(Pitch)", "MOD(Pitch) Low", "MOD(Pitch) High"
         };
         if (column == 0) {
             str("%s", names[item]);
