@@ -13,7 +13,8 @@ enum class Function {
     Latch       = 0,
     Sync        = 1,
     SnapRevert  = 2,
-    SnapCommit  = 3,
+    SnapCommit  = 3,    // while a snapshot is active
+    NoReset     = 3,    // otherwise, held like latch and sync
     Cancel      = 4,
 };
 
@@ -42,6 +43,7 @@ PatternPage::PatternPage(PageManager &manager, PageContext &context) :
 void PatternPage::enter() {
     _latching = false;
     _syncing = false;
+    _noReset = false;
 }
 
 void PatternPage::exit() {
@@ -60,7 +62,7 @@ void PatternPage::draw(Canvas &canvas) {
         "LATCH",
         "SYNC",
         snapshotActive ? "REVERT" : "SNAP",
-        snapshotActive ? "COMMIT" : nullptr,
+        snapshotActive ? "COMMIT" : "NORST",
         hasCancel ? "CANCEL" : nullptr
     };
     if (patternChange==1) {
@@ -173,6 +175,9 @@ void PatternPage::keyDown(KeyEvent &event) {
         case Function::Sync:
             _syncing = true;
             break;
+        case Function::NoReset:
+            _noReset = !_project.playState().snapshotActive();
+            break;
         default:
             break;
         }
@@ -206,6 +211,10 @@ void PatternPage::keyUp(KeyEvent &event) {
             closePage = true;
             _syncing = false;
             break;
+        case Function::NoReset:
+            closePage = _noReset;
+            _noReset = false;
+            break;
         default:
             break;
         }
@@ -217,7 +226,7 @@ void PatternPage::keyUp(KeyEvent &event) {
         event.consume();
     }
 
-    bool canClose = _modal && !_latching && !_syncing && !globalKeyState()[Key::Pattern];
+    bool canClose = _modal && !_latching && !_syncing && !_noReset && !globalKeyState()[Key::Pattern];
     if (canClose && closePage) {
         close();
     }
@@ -306,12 +315,12 @@ void PatternPage::keyPress(KeyPressEvent &event) {
                 bool globalChange = true;
                 for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
                     if (pageKeyState()[MatrixMap::fromTrack(trackIndex)]) {
-                        playState.selectTrackPattern(trackIndex, pattern, executeType);
+                        playState.selectTrackPattern(trackIndex, pattern, executeType, _noReset);
                         globalChange = false;
                     }
                 }
                 if (globalChange) {
-                    playState.selectPattern(pattern, executeType);
+                    playState.selectPattern(pattern, executeType, _noReset);
                     _project.setSelectedPatternIndex(pattern);
                 }
             }

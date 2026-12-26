@@ -161,12 +161,12 @@ void PlayState::fillAll(bool fill, bool hold) {
     }
 }
 
-void PlayState::selectTrackPattern(int track, int pattern, ExecuteType executeType) {
+void PlayState::selectTrackPattern(int track, int pattern, ExecuteType executeType, bool noReset) {
     if (_snapshot.active) {
         return;
     }
 
-    selectTrackPatternUnsafe(track, pattern, executeType);
+    selectTrackPatternUnsafe(track, pattern, executeType, noReset);
 
     // switch selected pattern
     if (track == _project.selectedTrackIndex()) {
@@ -174,13 +174,13 @@ void PlayState::selectTrackPattern(int track, int pattern, ExecuteType executeTy
     }
 }
 
-void PlayState::selectPattern(int pattern, ExecuteType executeType) {
+void PlayState::selectPattern(int pattern, ExecuteType executeType, bool noReset) {
     if (_snapshot.active) {
         return;
     }
 
     for (int track = 0; track < CONFIG_TRACK_COUNT; ++track) {
-        selectTrackPattern(track, pattern, executeType);
+        selectTrackPattern(track, pattern, executeType, noReset);
     }
 }
 
@@ -326,8 +326,12 @@ void PlayState::read(VersionedSerializedReader &reader) {
     notify(Immediate);
 }
 
-void PlayState::selectTrackPatternUnsafe(int track, int pattern, ExecuteType executeType) {
+void PlayState::selectTrackPatternUnsafe(int track, int pattern, ExecuteType executeType, bool noReset) {
     auto &trackState = _trackStates[track];
+    trackState.clearRequests(TrackState::NoResetPatternRequest);
+    if (noReset) {
+        trackState.setRequests(TrackState::NoResetPatternRequest);
+    }
     trackState.setRequests(TrackState::patternRequestFromExecuteType(executeType));
     trackState.setRequestedPattern(pattern);
     notify(executeType);

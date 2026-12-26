@@ -53,8 +53,9 @@ public:
     bool tick(uint32_t tick);
 
     // a pattern change took effect (doc/PATTERN_SYNC_SPEC.md, 2 - 4), called by the engine before the mux tick.
-    // pattern: the new pattern, different: false if the playing pattern was selected again
-    void patternChanged(int pattern, bool different);
+    // pattern: the new pattern, different: false if the playing pattern was selected again, canReset: false if it was
+    // selected with NORST (doc/FRZ2_NORST_SPEC.md, 3)
+    void patternChanged(int pattern, bool different, bool canReset);
 
     // tracks on their own clock go back to step 1 on this tick
     bool trackReset() const { return _trackReset; }

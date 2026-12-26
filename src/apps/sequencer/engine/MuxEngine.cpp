@@ -50,13 +50,13 @@ void MuxEngine::stop() {
     }
 }
 
-void MuxEngine::patternChanged(int pattern, bool different) {
+void MuxEngine::patternChanged(int pattern, bool different, bool canReset) {
     bool received = pattern == _receivedPattern;
     _receivedPattern = -1;
 
     const auto &section = _model.project().muxSection();
     const auto &midi = section.midi();
-    bool reset = section.resetOnPatternChange();
+    bool reset = canReset && section.resetOnPatternChange();
     if (!different && !reset) {
         return;
     }

@@ -5574,4 +5574,90 @@ UNIT_TEST("MuxEngine") {
         h.project().clear();
         h.simulator->wait(20);
     }
+
+    CASE("norst: the pattern changes without reset, reset note and rst out; pattern note and hermod+ still go out") {
+        for (int type : { PlayState::Immediate, PlayState::Latched, PlayState::Synced }) {
+            for (bool noReset : { true, false }) {
+                Harness &h = resetSetup();
+                auto &playState = h.project().playState();
+                h.project().muxSection().midi().setHermodOut(MuxMidiConfig::PatternPort::Midi);
+                h.project().curveSequence(3, 4).setDivisor(12);
+                // 11 steps: on the bar an unreset track is on step 6
+                for (int t : { 0, 1, 2 }) for (int p : { 0, 4 }) h.project().noteSequence(t, p).setLastStep(10);
+                h.simulator->wait(5);
+                h.dio.edges.clear();
+                uint32_t change = type == PlayState::Synced ? 768 : 400;
+                Steps before, after;
+                h.run(850, [&] (uint32_t tick) {
+                    if (tick == 220) playState.selectPattern(4, PlayState::ExecuteType(type), noReset);
+                    if (tick == 400 && type == PlayState::Latched) playState.commitLatchedRequests();
+                    if (type == PlayState::Immediate) change = 220;
+                    if (tick == change - 5) before = stepsOf(h);
+                    if (tick == change + 4) after = stepsOf(h);
+                });
+                expectTrue(patterns(h) == all(4));
+                int at = type * 10 + noReset;
+                bool moved = change == 768;     // the synced change is on a step
+                if (noReset && !moved) expectSame(after, before, "norst", at);
+                if (noReset && moved) expectSame(Steps(after.begin(), after.begin() + 3), Steps({ 5, 5, 5 }), "norst synced", at);
+                if (!noReset) expectSame(after, Steps({ 0, 0, 0, 0 }), "reset", at);
+                expectEqual(h.midi.ticks(true, ResetNote).size(), size_t(noReset ? 0 : 1));
+                expectEqual(h.midi.ticks(true, 36).size(), size_t(1));
+                expectEqual(programChanges(h, 0).size(), size_t(1));
+                size_t resets = 0;
+                for (auto t : h.dio.ticks(1, true)) resets += t > 10 ? 1 : 0;
+                expectEqual(resets, size_t(noReset ? 0 : 1));
+            }
+        }
+
+        // the same pattern again: nothing; mixed with a change that resets: a reset; the flag doesn't stick
+        Harness &h = resetSetup();
+        auto &playState = h.project().playState();
+        h.run(700, [&] (uint32_t tick) {
+            if (tick == 220) playState.selectPattern(0, PlayState::Immediate, true);
+            if (tick == 300) { playState.selectTrackPattern(0, 2, PlayState::Immediate, true); playState.selectTrackPattern(1, 2); }
+            if (tick == 400) playState.selectPattern(5, PlayState::Immediate, true);
+            if (tick == 500) playState.selectPattern(6);
+        });
+        expectEqual(h.midi.ticks(true, 32).size(), size_t(0));
+        expectTrue(h.midi.ticks(true, ResetNote) == std::vector<uint32_t>({ 301, 501 }));
+        h.project().clear();
+        h.simulator->wait(20);
+    }
+
+    CASE("norst key: held F4 on the pattern page, alone and with latch; commit during a snapshot") {
+        Harness &h = resetSetup();
+        auto set = [&] (int key, bool pressed) { h.simulator->setButton(key, pressed); };
+        const Page *top = h.app->ui.topPage();
+        h.run(1000, [&] (uint32_t tick) {
+            if (tick == 200) set(Key::Pattern, true);
+            if (tick == 210) set(Key::F3, true);
+            if (tick == 220) set(Key::Step3, true);
+            if (tick == 230) set(Key::Step3, false);
+            // latch + norst: changes when latch is released, norst was released before
+            if (tick == 300) set(Key::F0, true);
+            if (tick == 310) set(Key::Step5, true);
+            if (tick == 320) set(Key::Step5, false);
+            if (tick == 330) set(Key::F3, false);
+            if (tick == 380) expectTrue(patterns(h) == all(3));
+            if (tick == 390) set(Key::F0, false);
+            if (tick == 420) { expectTrue(patterns(h) == all(5)); expectTrue(h.midi.ticks(true, ResetNote).empty()); }
+            // without the key: reset
+            if (tick == 500) set(Key::Step6, true);
+            if (tick == 510) set(Key::Step6, false);
+            if (tick == 540) { expectTrue(patterns(h) == all(6)); expectEqual(h.midi.ticks(true, ResetNote).size(), size_t(1)); }
+            // snapshot: the key commits
+            if (tick == 600) h.project().playState().createSnapshot();
+            if (tick == 650) set(Key::F3, true);
+            if (tick == 660) { expectFalse(h.project().playState().snapshotActive()); set(Key::F3, false); }
+            if (tick == 700) set(Key::Pattern, false);
+        });
+        for (int key : { int(Key::Pattern), int(Key::F3), int(Key::F0) }) set(key, false);
+        h.simulator->wait(20);
+        expectTrue(h.app->ui.topPage() == top);
+        expectEqual(h.midi.ticks(true, 35).size(), size_t(1));
+        expectEqual(h.midi.ticks(true, 37).size(), size_t(1));
+        h.project().clear();
+        h.simulator->wait(20);
+    }
 }

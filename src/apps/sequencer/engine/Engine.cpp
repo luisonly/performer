@@ -653,6 +653,8 @@ void Engine::updatePlayState(bool ticked) {
     // Going into or out of a snapshot is not a pattern change.
     int newPattern = -1;
     bool differentPattern = false;
+    // no reset only if every track changing now was selected with NORST
+    bool resetPattern = false;
 
     if (hasRequests) {
         int muteRequests = PlayState::TrackState::ImmediateMuteRequest |
@@ -677,6 +679,7 @@ void Engine::updatePlayState(bool ticked) {
                 if (pattern < CONFIG_PATTERN_COUNT && trackState.pattern() < CONFIG_PATTERN_COUNT) {
                     newPattern = newPattern < 0 ? pattern : newPattern;
                     differentPattern = differentPattern || pattern != trackState.pattern();
+                    resetPattern = resetPattern || !trackState.hasRequests(PlayState::TrackState::NoResetPatternRequest);
                 }
                 trackState.setPattern(trackState.requestedPattern());
                 changedPatterns = true;
@@ -697,7 +700,7 @@ void Engine::updatePlayState(bool ticked) {
     }
 
     if (newPattern >= 0) {
-        _muxEngine.patternChanged(newPattern, differentPattern);
+        _muxEngine.patternChanged(newPattern, differentPattern, resetPattern);
     }
 
     // handle song requests
@@ -705,7 +708,7 @@ void Engine::updatePlayState(bool ticked) {
     // a new song slot counts as a pattern change (option on the mux midi page), a repeated slot doesn't
     auto songPatternChanged = [&] () {
         if (_project.muxSection().midi().songPatternChange()) {
-            _muxEngine.patternChanged(playState.trackState(0).pattern(), true);
+            _muxEngine.patternChanged(playState.trackState(0).pattern(), true, true);
         }
     };
 

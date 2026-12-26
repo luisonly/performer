@@ -87,6 +87,8 @@ public:
             SyncedPatternRequest    = 1<<8,
             LatchedPatternRequest   = 1<<9,
 
+            NoResetPatternRequest   = 1<<10,    // the requested pattern change doesn't reset (NORST)
+
             MuteRequests = ImmediateMuteRequest | SyncedMuteRequest | LatchedMuteRequest,
             PatternRequests = ImmediatePatternRequest | SyncedPatternRequest | LatchedPatternRequest,
             ImmediateRequests = ImmediateMuteRequest | ImmediatePatternRequest,
@@ -282,8 +284,9 @@ public:
 
     // pattern change
 
-    void selectTrackPattern(int track, int pattern, ExecuteType executeType = Immediate);
-    void selectPattern(int pattern, ExecuteType executeType = Immediate);
+    // noReset: this change doesn't reset the tracks (doc/FRZ2_NORST_SPEC.md, 3), also when it takes effect later
+    void selectTrackPattern(int track, int pattern, ExecuteType executeType = Immediate, bool noReset = false);
+    void selectPattern(int pattern, ExecuteType executeType = Immediate, bool noReset = false);
 
     // snapshots
 
@@ -326,7 +329,7 @@ public:
     void writeRouted(Routing::Target target, uint8_t tracks, int intValue, float floatValue);
 
 private:
-    void selectTrackPatternUnsafe(int track, int pattern, ExecuteType executeType = Immediate);
+    void selectTrackPatternUnsafe(int track, int pattern, ExecuteType executeType = Immediate, bool noReset = false);
 
     void notify(ExecuteType executeType) {
         _hasImmediateRequests |= (executeType == Immediate);
