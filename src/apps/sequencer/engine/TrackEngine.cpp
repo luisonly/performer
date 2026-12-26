@@ -52,7 +52,7 @@ bool TrackEngine::muxFrozen() const {
 }
 
 bool TrackEngine::freezeJumpAhead() const {
-    return _model.project().muxSection().freezeJumpAhead();
+    return loopTrack()._track.freezeJumpAhead();
 }
 
 bool TrackEngine::muxHoldAhead(const SequenceState &state, uint8_t stageRepeat) {

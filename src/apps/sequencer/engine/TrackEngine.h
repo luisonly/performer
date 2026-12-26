@@ -165,7 +165,8 @@ protected:
 
     // true while this track is frozen (also on its own clock)
     bool muxFrozen() const;
-    // freeze return (doc/PATTERN_SYNC_SPEC.md, 5): after a freeze the track continues where it would be without it
+    // freeze return (doc/PATTERN_SYNC_SPEC.md, 5): after a freeze the track continues where it would be without it. Set
+    // per track (linked: of the track it links to). A change during a freeze affects the steps still to come.
     bool freezeJumpAhead() const;
 
     // mux loops (doc/STUTTER_LOOP_SPEC.md, 2). Loop 1 is the classic freeze and is played by each engine's own hold

@@ -12,6 +12,7 @@
 #include "apps/sequencer/model/ClipBoard.h"
 #include "apps/sequencer/ui/model/OutputListModel.h"
 #include "apps/sequencer/ui/model/MuxTrackListModel.h"
+#include "apps/sequencer/ui/model/MuxSequenceListModel.h"
 #include "apps/sequencer/ui/model/NoteTrackListModel.h"
 #include "apps/sequencer/engine/generators/RandomGenerator.h"
 #include "apps/sequencer/engine/generators/EuclideanGenerator.h"
@@ -1127,7 +1128,7 @@ UNIT_TEST("MuxSection") {
         base.setTrack(track.noteTrack());
         list.set(base, track, project.velMod());
         int muxDivRow = base.rows() + 1;
-        expectEqual(list.rows(), base.rows() + 7);
+        expectEqual(list.rows(), base.rows() + 8);
         expectEqual(name(muxDivRow), std::string("Mux Div"));
         expectEqual(name(muxDivRow + 1), std::string("Midi CC"));
         expectEqual(value(muxDivRow + 1), std::string("1"));
@@ -1141,16 +1142,16 @@ UNIT_TEST("MuxSection") {
         auto &track5 = project.track(4);
         base.setTrack(track5.noteTrack());
         list.set(base, track5, project.velMod());
-        expectEqual(list.rows(), base.rows() + 6);
+        expectEqual(list.rows(), base.rows() + 7);
 
-        // freeze sources: the last four rows, one bit each, on by default
+        // freeze sources: four rows, one bit each, on by default; freeze return is the last row
         const char *names[] = { "Int Frz", "Manual Frz", "Ext Frz", "Ext Frz2" };
         for (int t : { 0, 4 }) {
             auto &noteTrack = project.track(t);
             base.setTrack(noteTrack.noteTrack());
             list.set(base, noteTrack, project.velMod());
             for (int i = 0; i < 4; ++i) {
-                int row = list.rows() - 4 + i;
+                int row = list.rows() - 5 + i;
                 expectEqual(name(row), std::string(names[i]));
                 expectEqual(value(row), std::string("On"));
                 expectEqual(list.indexedCount(row), 2);
@@ -1161,9 +1162,69 @@ UNIT_TEST("MuxSection") {
                 list.setIndexed(row, 1);
                 expectEqual(int(noteTrack.freezeSources()), 15);
             }
+            int row = list.rows() - 1;
+            expectEqual(name(row), std::string("Frz Return"));
+            expectEqual(value(row), std::string("Jump Ahead"));
+            list.edit(row, 1, 1, false);
+            expectEqual(value(row), std::string("Resume"));
+            expectEqual(list.indexed(row), 1);
+            expectEqual(int(noteTrack.freezeSources()), 15);
+            list.setIndexed(row, 0);
+            expectTrue(noteTrack.freezeJumpAhead());
         }
         expectEqual(name(base.rows() + 1), std::string("Mux Div"));
         project.clear();
+    }
+
+    CASE("freeze return: Frz Return All writes every track, shows Mixed (MIDI/CV and linked tracks don't count), round trip") {
+        typedef Project::FreezeReturn FreezeReturn;
+        auto &project = projectARef();
+        project.clear();
+        MuxSequenceListModel list;
+        list.setSequence(&project.muxSection().freezeSequence(0), &project);
+        const int row = MuxSequenceListModel::FreezeReturn;
+        auto value = [&] () { FixedStringBuilder<16> str; list.cell(row, 1, str); return std::string(str); };
+        FixedStringBuilder<16> name;
+        list.cell(row, 0, name);
+        expectEqual((const char *)name, "Frz Return All");
+        expectEqual(value(), std::string("Jump Ahead"));
+
+        project.track(3).setFreezeJumpAhead(false);
+        expectEqual(value(), std::string("Mixed"));
+        expectEqual(list.indexed(row), -1);
+        list.edit(row, 1, 1, false);
+        expectEqual(value(), std::string("Resume"));
+        for (const auto &track : project.tracks()) expectFalse(track.freezeJumpAhead());
+        project.track(0).setFreezeJumpAhead(true);
+        list.edit(row, 1, -1, false);
+        for (const auto &track : project.tracks()) expectTrue(track.freezeJumpAhead());
+        list.setIndexed(row, 1);
+        expectEqual(value(), std::string("Resume"));
+        list.setIndexed(row, 0);
+        expectEqual(value(), std::string("Jump Ahead"));
+
+        // tracks without a setting of their own; a track linked to a MIDI/CV track runs on its own
+        project.track(4).setFreezeJumpAhead(false);
+        project.track(4).setLinkTrack(1);
+        expectTrue(project.freezeReturnAll() == FreezeReturn::JumpAhead);
+        project.setTrackMode(1, Track::TrackMode::MidiCv);
+        expectTrue(project.freezeReturnAll() == FreezeReturn::Mixed);
+        project.track(4).setLinkTrack(-1);
+        project.setTrackMode(4, Track::TrackMode::MidiCv);
+        expectTrue(project.freezeReturnAll() == FreezeReturn::JumpAhead);
+
+        project.track(6).setFreezeJumpAhead(false);
+        std::vector<uint8_t> buffer(1024 * 1024);
+        MemoryWriter memoryWriter(buffer.data(), buffer.size());
+        VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, ProjectVersion::Latest);
+        project.write(writer);
+        MemoryReader memoryReader(buffer.data(), buffer.size());
+        VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, ProjectVersion::Latest);
+        expectTrue(projectBRef().read(reader));
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) expectEqual(projectBRef().track(t).freezeJumpAhead(), t != 4 && t != 6);
+        projectBRef().clear();
+        project.clear();
+        expectTrue(project.freezeReturnAll() == FreezeReturn::JumpAhead);
     }
 
     CASE("frz2 and freeze sources: defaults, round trip, version 59 loads repeat 16 as 48, other repeat notes stay") {
@@ -1184,16 +1245,15 @@ UNIT_TEST("MuxSection") {
                 midi.setInNote(MuxMidiConfig::Repeat, 60);
                 midi.setOctaInEnabled(true);
                 section.setFreezeClockRun(true);
-                section.setFreezeJumpAhead(false);
                 auto version = latest ? ProjectVersion::Latest : ProjectVersion::Version59;
                 std::vector<uint8_t> buffer(256 * 1024);
                 MemoryWriter memoryWriter(buffer.data(), buffer.size());
                 VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
                 section.write(writer);
                 if (!latest) {
-                    // a version 59 file has no frz2 bytes before the three last flags
+                    // a version 59 file has no frz2 bytes before the two last flags
                     size_t size = memoryWriter.bytesWritten();
-                    for (int i = 0; i < 3; ++i) buffer[size - 6 + i] = buffer[size - 3 + i];
+                    for (int i = 0; i < 2; ++i) buffer[size - 5 + i] = buffer[size - 2 + i];
                 }
                 MemoryReader memoryReader(buffer.data(), buffer.size());
                 VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
@@ -1207,7 +1267,7 @@ UNIT_TEST("MuxSection") {
                 expectEqual(m.outNote(MuxMidiConfig::Repeat), latest ? 16 : 48);
                 expectEqual(m.inNote(MuxMidiConfig::Repeat), 60);
                 expectTrue(m.octaInEnabled() && !m.octaOutEnabled());
-                expectTrue(b.freezeClockRun() && !b.freezeJumpAhead() && b.resetOnPatternChange());
+                expectTrue(b.freezeClockRun() && b.resetOnPatternChange());
             }
         }
 
@@ -1217,6 +1277,7 @@ UNIT_TEST("MuxSection") {
         expectEqual(int(track.freezeSources()), int(Track::AllFreezeSources));
         track.setFreezeSource(Track::FreezeSource::Manual, false);
         track.setFreezeSource(Track::FreezeSource::Ext2, false);
+        track.setFreezeJumpAhead(false);
         track.setMuxDiv(5);
         track.noteTrack().sequence(0).setLastStep(9);
         for (bool latest : { true, false }) {
@@ -1233,6 +1294,7 @@ UNIT_TEST("MuxSection") {
             auto &b = project.track(3);
             b.read(reader);
             expectEqual(int(b.freezeSources()), latest ? 5 : 15);
+            if (latest) expectFalse(b.freezeJumpAhead());
             expectEqual(b.muxDiv(), 5);
             // (the cut file doesn't match its sequence checksums)
             if (latest) expectEqual(b.noteTrack().sequence(0).lastStep(), 9);
@@ -1534,7 +1596,7 @@ UNIT_TEST("MuxSection") {
         project.clear();
         auto &section = project.muxSection();
         auto &midi = section.midi();
-        expectTrue(section.resetOnPatternChange() && section.freezeJumpAhead());
+        expectTrue(section.resetOnPatternChange());
         expectTrue(midi.busScope() == BusScope::AllTracks);
         expectTrue(midi.patternIn() == PatternPort::Midi && !midi.patternInAsPage() && midi.songPatternChange());
         expectTrue(midi.hermodOut() == PatternPort::Off);
@@ -1546,7 +1608,6 @@ UNIT_TEST("MuxSection") {
         expectEqual(midi.inPattern(48), -1);
 
         section.setResetOnPatternChange(false);
-        section.setFreezeJumpAhead(true);
         midi.setBusScope(BusScope::MuxTracks);
         midi.setPatternIn(PatternPort::Usb);
         midi.setPatternInAsPage(true);
@@ -1562,9 +1623,9 @@ UNIT_TEST("MuxSection") {
             VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
             section.write(writer);
             if (!latest) {
-                // a version 58 file has neither the pattern sync and frz2 bytes before freeze clk out nor the two flags after it
+                // a version 58 file has neither the pattern sync and frz2 bytes before freeze clk out nor the flag after it
                 size_t size = memoryWriter.bytesWritten();
-                buffer[size - 12] = buffer[size - 3];
+                buffer[size - 11] = buffer[size - 2];
             }
             MemoryReader memoryReader(buffer.data(), buffer.size());
             VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
@@ -1573,7 +1634,6 @@ UNIT_TEST("MuxSection") {
             b.read(reader);
             const auto &m = b.midi();
             expectEqual(b.resetOnPatternChange(), !latest);
-            expectEqual(b.freezeJumpAhead(), latest);
             expectTrue(m.busScope() == BusScope::MuxTracks);    // version 58: ext freeze to mux on
             expectTrue(m.patternIn() == (latest ? PatternPort::Usb : PatternPort::Midi));
             expectEqual(m.patternInAsPage(), latest);

@@ -204,6 +204,13 @@ public:
         _freezeSources = on ? (_freezeSources | freezeBit(source)) : (_freezeSources & ~freezeBit(source));
     }
 
+    // freezeJumpAhead (doc/FREEZE_RETURN_PER_TRACK_SPEC.md): where the track continues after a freeze. Jump ahead: where
+    // it would be without it, resume: where it started. Linked tracks use the setting of the track they link to.
+
+    bool freezeJumpAhead() const { return !_freezeResume; }
+    void setFreezeJumpAhead(bool on) { _freezeResume = !on; }
+    static const char *freezeReturnName(bool jumpAhead) { return jumpAhead ? "Jump Ahead" : "Resume"; }
+
     // noteTrack
 
     const NoteTrack &noteTrack() const { SANITIZE_TRACK_MODE(_trackMode, TrackMode::Note); return *_track.note; }
@@ -233,6 +240,7 @@ public:
     //----------------------------------------
 
     Track() {
+        clearFreeze();
         initContainer();
     }
 
@@ -253,12 +261,18 @@ public:
         _clockSource = other._clockSource;
         _muxDiv = other._muxDiv;
         _freezeSources = other._freezeSources;
+        _freezeResume = other._freezeResume;
         _container = other._container;
         setContainerTrackIndex(_trackIndex);
         return *this;
     }
 
 private:
+    void clearFreeze() {
+        _freezeSources = AllFreezeSources;
+        _freezeResume = false;
+    }
+
     void setTrackIndex(int trackIndex);
     void setContainerTrackIndex(int trackIndex);
 
@@ -278,7 +292,8 @@ private:
     int8_t _linkTrack;
     ClockSource _clockSource;
     Routable<uint8_t> _muxDiv;
-    uint8_t _freezeSources = AllFreezeSources;
+    uint8_t _freezeSources : 4;
+    uint8_t _freezeResume : 1;
 
     Container<NoteTrack, CurveTrack, MidiCvTrack, StochasticTrack, LogicTrack, ArpTrack> _container;
     union {

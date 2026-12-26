@@ -7,7 +7,7 @@ void Track::clear() {
     _linkTrack = -1;
     setClockSource(ClockSource::Mux);
     setMuxDiv(1);
-    _freezeSources = AllFreezeSources;
+    clearFreeze();
 
     initContainer();
 }
@@ -107,7 +107,8 @@ void Track::write(VersionedSerializedWriter &writer) const {
     writer.write(_linkTrack);
     writer.write(_clockSource);
     writer.write(_muxDiv.base);
-    writer.write(_freezeSources);
+    // bits 0-3: freeze sources, bit 4: freeze return is resume
+    writer.write(uint8_t(_freezeSources | (_freezeResume << 4)));
 
     switch (_trackMode) {
     case TrackMode::Note:
@@ -147,9 +148,11 @@ void Track::read(VersionedSerializedReader &reader) {
         setClockSource(_clockSource);
         setMuxDiv(_muxDiv.base);
     }
-    _freezeSources = AllFreezeSources;
-    reader.read(_freezeSources, ProjectVersion::Version60);
-    _freezeSources &= AllFreezeSources;
+    // freeze sources added in Version60, freeze return in Version61 (before that it was a project setting, see Project::read)
+    uint8_t freeze = AllFreezeSources;
+    reader.read(freeze, ProjectVersion::Version60);
+    _freezeSources = freeze & AllFreezeSources;
+    _freezeResume = freeze >> 4;
 
     initContainer();
 

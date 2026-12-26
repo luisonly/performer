@@ -358,6 +358,16 @@ public:
     const Track &track(int index) const { return _tracks[index]; }
           Track &track(int index)       { return _tracks[index]; }
 
+    // freeze return of all tracks at once: Mixed if tracks that use their own setting differ (not MIDI/CV tracks, which
+    // don't freeze, and linked tracks, which use the setting of the track they link to)
+    enum class FreezeReturn : uint8_t {
+        JumpAhead,
+        Resume,
+        Mixed
+    };
+    FreezeReturn freezeReturnAll() const;
+    void setFreezeReturnAll(bool jumpAhead);
+
     // cvOutputTrack
 
     const CvOutputTrackArray &cvOutputTracks() const { return _cvOutputTracks; }

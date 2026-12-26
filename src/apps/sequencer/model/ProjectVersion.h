@@ -180,6 +180,9 @@ enum ProjectVersion {
     // added Track freeze sources, MuxMidiConfig frz2 notes / frz2 send; the default repeat note moved from 16 to 48
     Version60 = 60,
 
+    // freeze return per track (stored with the freeze sources) instead of per project
+    Version61 = 61,
+
     // automatically derive latest version
     Last,
     Latest = Last - 1,

@@ -469,7 +469,7 @@ void MuxSequenceEditPage::contextAction(int index) {
 }
 
 void MuxSequenceEditPage::quickEdit(int index) {
-    _listModel.setSequence(&sequence(), &_project.muxSection(), _kind == Kind::Clock ? &clockSequence() : nullptr);
+    _listModel.setSequence(&sequence(), &_project, _kind == Kind::Clock ? &clockSequence() : nullptr);
     auto item = quickEditItem(_kind, index);
     if (item != MuxSequenceListModel::Item::Last) {
         _manager.pages().quickEdit.show(_listModel, int(item));

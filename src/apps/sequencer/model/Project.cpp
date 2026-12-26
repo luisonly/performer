@@ -110,6 +110,24 @@ void Project::setTrackMode(int trackIndex, Track::TrackMode trackMode) {
     _observable.notify(TrackModeChanged);
 }
 
+Project::FreezeReturn Project::freezeReturnAll() const {
+    bool jumpAhead = false;
+    bool resume = false;
+    for (const auto &track : _tracks) {
+        bool linked = track.linkTrack() >= 0 && _tracks[track.linkTrack()].trackMode() != Track::TrackMode::MidiCv;
+        if (track.trackMode() != Track::TrackMode::MidiCv && !linked) {
+            (track.freezeJumpAhead() ? jumpAhead : resume) = true;
+        }
+    }
+    return jumpAhead && resume ? FreezeReturn::Mixed : resume ? FreezeReturn::Resume : FreezeReturn::JumpAhead;
+}
+
+void Project::setFreezeReturnAll(bool jumpAhead) {
+    for (auto &track : _tracks) {
+        track.setFreezeJumpAhead(jumpAhead);
+    }
+}
+
 void Project::write(VersionedSerializedWriter &writer) const {
     writer.write(_name, NameLength + 1);
     writer.write(_tempo.base);
@@ -206,6 +224,13 @@ bool Project::read(VersionedSerializedReader &reader) {
     reader.read(_useMultiCv, ProjectVersion::Version39);
     if (reader.dataVersion() >= ProjectVersion::Version40) {
         _muxSection.read(reader);
+    }
+    // freeze return was a project setting in Version59 and 60 (stored right after the mux section), before that every
+    // track resumed
+    if (reader.dataVersion() < ProjectVersion::Version61) {
+        bool jumpAhead = false;
+        reader.read(jumpAhead, ProjectVersion::Version59);
+        setFreezeReturnAll(jumpAhead);
     }
     // older projects: VEL flat 101, MOD flat 0, Midi CC 1 (from clear())
     if (reader.dataVersion() >= ProjectVersion::Version48) {

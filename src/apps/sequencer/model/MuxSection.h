@@ -740,14 +740,6 @@ public:
     void editResetOnPatternChange(int value, bool shift) { setResetOnPatternChange(value > 0); }
     void printResetOnPatternChange(StringBuilder &str) const { str(_resetOnPatternChange ? "On" : "Off"); }
 
-    // freeze return (per project, doc/PATTERN_SYNC_SPEC.md, 5): where tracks continue after a freeze. Jump ahead: where they
-    // would be without it, resume: where it started
-
-    bool freezeJumpAhead() const { return _freezeJumpAhead; }
-    void setFreezeJumpAhead(bool on) { _freezeJumpAhead = on; }
-    void editFreezeJumpAhead(int value, bool shift) { setFreezeJumpAhead(value < 0); }
-    void printFreezeJumpAhead(StringBuilder &str) const { str(_freezeJumpAhead ? "Jump Ahead" : "Resume"); }
-
     // MIDI sync settings (per project)
 
     const MuxMidiConfig &midi() const { return _midi; }
@@ -764,7 +756,6 @@ private:
     uint8_t _resetMeasure = 0;
     bool _freezeClockRun : 1;
     bool _resetOnPatternChange : 1;
-    bool _freezeJumpAhead : 1;
     MuxMidiConfig _midi;
     std::array<MuxClockSequence, SequenceCount> _clockSequences;
     std::array<MuxFreezeSequence, SequenceCount> _freezeSequences;

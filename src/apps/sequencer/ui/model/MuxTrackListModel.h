@@ -12,7 +12,7 @@
 // Wraps a track mode specific list model and appends the mux section rows
 // (Clock Source, Mux Div), which belong to Track and are shared by all step based track modes.
 // Note tracks 1-4 also get Midi CC (the CC number of their MOD curve, stored in the VelModSection) below Mux Div.
-// The last four rows switch the freeze sources of the track on and off (doc/FRZ2_NORST_SPEC.md, 2).
+// The last rows switch the freeze sources of the track on and off (doc/FRZ2_NORST_SPEC.md, 2) and set its freeze return.
 // The rows are appended so the row indices of the wrapped model stay unchanged.
 class MuxTrackListModel : public RoutableListModel {
 public:
@@ -25,6 +25,7 @@ public:
         ManualFreeze,
         ExtFreeze,
         ExtFreeze2,
+        FreezeReturn,
         MuxLast
     };
 
@@ -76,6 +77,9 @@ public:
             case ExtFreeze2:
                 str(_track->freezeSource(freezeSource(item)) ? "On" : "Off");
                 break;
+            case FreezeReturn:
+                str(Track::freezeReturnName(_track->freezeJumpAhead()));
+                break;
             case MuxLast:
                 break;
             }
@@ -106,6 +110,9 @@ public:
         case ExtFreeze2:
             _track->setFreezeSource(freezeSource(muxItem(row)), value > 0);
             break;
+        case FreezeReturn:
+            _track->setFreezeJumpAhead(value < 0);
+            break;
         case MuxLast:
             break;
         }
@@ -126,6 +133,7 @@ public:
         case ManualFreeze:
         case ExtFreeze:
         case ExtFreeze2:
+        case FreezeReturn:
             return 2;
         case MuxLast:
             break;
@@ -149,6 +157,8 @@ public:
         case ExtFreeze:
         case ExtFreeze2:
             return _track->freezeSource(freezeSource(muxItem(row))) ? 1 : 0;
+        case FreezeReturn:
+            return _track->freezeJumpAhead() ? 0 : 1;
         case MuxLast:
             break;
         }
@@ -179,6 +189,9 @@ public:
         case ExtFreeze2:
             _track->setFreezeSource(freezeSource(muxItem(row)), index == 1);
             break;
+        case FreezeReturn:
+            _track->setFreezeJumpAhead(index == 0);
+            break;
         case MuxLast:
             break;
         }
@@ -206,6 +219,7 @@ private:
         case ExtFreeze:
         case ExtFreeze2:
             return Track::freezeSourceName(freezeSource(item));
+        case FreezeReturn:  return "Frz Return";
         case MuxLast:       break;
         }
         return nullptr;

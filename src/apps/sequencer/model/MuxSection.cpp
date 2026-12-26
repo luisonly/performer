@@ -380,7 +380,6 @@ void MuxSection::clear() {
     _resetMeasure = 0;
     _freezeClockRun = false;
     _resetOnPatternChange = true;
-    _freezeJumpAhead = true;
     _midi.clear();
     for (int i = 0; i < SequenceCount; ++i) {
         clearPattern(i);
@@ -404,7 +403,6 @@ void MuxSection::write(VersionedSerializedWriter &writer) const {
     _midi.write(writer);
     writer.write(bool(_freezeClockRun));
     writer.write(bool(_resetOnPatternChange));
-    writer.write(bool(_freezeJumpAhead));
 }
 
 void MuxSection::read(VersionedSerializedReader &reader) {
@@ -420,11 +418,8 @@ void MuxSection::read(VersionedSerializedReader &reader) {
     bool value = false;
     reader.read(value, ProjectVersion::Version57);
     _freezeClockRun = value;
-    // added in Version59: reset on pattern change is on in older projects too, they keep resuming after a freeze
+    // added in Version59: reset on pattern change is on in older projects too
     value = true;
     reader.read(value, ProjectVersion::Version59);
     _resetOnPatternChange = value;
-    value = false;
-    reader.read(value, ProjectVersion::Version59);
-    _freezeJumpAhead = value;
 }

@@ -127,7 +127,7 @@ struct Harness {
     // the cases written before Freeze Return existed expect tracks to resume where the freeze started
     void clearProject() {
         project().clear();
-        project().muxSection().setFreezeJumpAhead(false);
+        project().setFreezeReturnAll(false);
     }
 
     // every track: note track, 16 steps, all gates on, quarter length (a gate never touches the next step), note = step index
@@ -5148,7 +5148,7 @@ UNIT_TEST("MuxEngine") {
                 break;
             }
         }
-        h.project().muxSection().setFreezeJumpAhead(true);
+        h.project().setFreezeReturnAll(true);
         // VEL / MOD of track 1: lengths and divs of their own
         h.project().velMod().settings(0, 0, VelModSection::Kind::Vel).setLength(5);
         h.project().velMod().settings(0, 0, VelModSection::Kind::Mod).setMuxDiv(3);
@@ -5197,7 +5197,7 @@ UNIT_TEST("MuxEngine") {
         for (auto runMode : { Types::RunMode::Forward, Types::RunMode::Pendulum }) {
             for (auto playMode : { Types::PlayMode::Aligned, Types::PlayMode::Free }) {
                 Harness &h = freezeSetup(playMode, runMode, playMode == Types::PlayMode::Free);
-                expectTrue(h.project().muxSection().freezeJumpAhead());
+                expectTrue(h.project().freezeReturnAll() == Project::FreezeReturn::JumpAhead);
                 auto plain = freezeRun(h, 0, 0, 16);
                 for (int length : { 1, 3 }) {
                     auto frozen = freezeRun(h, length, 4, 16);
@@ -5222,7 +5222,7 @@ UNIT_TEST("MuxEngine") {
     CASE("resume: after a freeze every track continues with the step after the held one, on both clocks") {
         for (auto playMode : { Types::PlayMode::Aligned, Types::PlayMode::Free }) {
             Harness &h = freezeSetup(playMode, Types::RunMode::Forward, false);
-            h.project().muxSection().setFreezeJumpAhead(false);
+            h.project().setFreezeReturnAll(false);
             auto plain = freezeRun(h, 0, 0, 16);
             for (int length : { 1, 3 }) {
                 auto frozen = freezeRun(h, length, 4, 16);
@@ -5262,7 +5262,7 @@ UNIT_TEST("MuxEngine") {
             Harness &h = harness();
             extSetup(h, true, false);
             h.project().muxSection().midi().setBusScope(scope);
-            h.project().muxSection().setFreezeJumpAhead(true);
+            h.project().setFreezeReturnAll(true);
             h.project().track(1).setClockSource(Track::ClockSource::Track);
             h.simulator->wait(10);
             std::vector<int> own, mux;
@@ -5296,7 +5296,7 @@ UNIT_TEST("MuxEngine") {
             Harness &h = midiHarness();
             h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
             h.project().muxSection().midi().setBusScope(scope);
-            h.project().muxSection().setFreezeJumpAhead(true);
+            h.project().setFreezeReturnAll(true);
             h.project().track(1).setClockSource(Track::ClockSource::Track);
             h.simulator->wait(20);
             std::vector<MidiRecorder::Event> feed;
@@ -5331,7 +5331,7 @@ UNIT_TEST("MuxEngine") {
         h.project().track(6).setLinkTrack(4);   // logic
         h.simulator->wait(20);
         for (bool ahead : { true, false }) {
-            h.project().muxSection().setFreezeJumpAhead(ahead);
+            h.project().setFreezeReturnAll(ahead);
             for (int length : { 1, 3 }) {
                 std::vector<int> steps[3];
                 GateRecorder gate { 5 };
@@ -5423,7 +5423,7 @@ UNIT_TEST("MuxEngine") {
             for (int kind = 0; kind < 3; ++kind) {      // frz2 + freeze, freeze only, freeze then frz2 released later
                 extSetup(h, true, true);
                 h.project().muxSection().midi().setBusScope(MuxMidiConfig::BusScope::AllTracks);
-                h.project().muxSection().setFreezeJumpAhead(true);
+                h.project().setFreezeReturnAll(true);
                 for (int t = 0; t < 4; ++t) {
                     auto &track = h.project().track(t);
                     track.setClockSource(clock);
@@ -5474,7 +5474,7 @@ UNIT_TEST("MuxEngine") {
         for (int what : { Sequence, Route, Stutter, Repeat, Manual, Octa }) {
             Harness &h = midiHarness();
             auto &section = h.project().muxSection();
-            section.setFreezeJumpAhead(true);
+            h.project().setFreezeReturnAll(true);
             section.midi().setOctaInEnabled(true);
             auto source = what <= Route ? FrzSource::Int : what <= Manual ? FrzSource::Manual : FrzSource::Ext;
             // odd tracks: this source off, even tracks: only this source on. 5 - 8 on their own clock
@@ -5519,7 +5519,7 @@ UNIT_TEST("MuxEngine") {
 
     CASE("freeze sources: a track that ignores a stutter keeps the sequence's loop; linked tracks use the settings of their source") {
         Harness &h = midiHarness();
-        h.project().muxSection().setFreezeJumpAhead(true);
+        h.project().setFreezeReturnAll(true);
         auto &freeze = h.project().muxSection().freezeSequence(0);
         for (int i = 5; i < 11; ++i) { freeze.setStep(i, true); freeze.setLoop(i, 3); }
         h.project().track(1).setFreezeSource(FrzSource::Manual, false);
@@ -5659,5 +5659,91 @@ UNIT_TEST("MuxEngine") {
         expectEqual(h.midi.ticks(true, 37).size(), size_t(1));
         h.project().clear();
         h.simulator->wait(20);
+    }
+
+    // doc/FREEZE_RETURN_PER_TRACK_SPEC.md
+    CASE("freeze return per track: jump ahead and resume side by side, every clock source, key, received and octa freezes") {
+        enum What { Stutter, Loop, Frz2, Received, Octa };
+        for (int what : { Stutter, Loop, Frz2, Received, Octa }) {
+            Harness &h = harness();
+            extSetup(h, true, true);
+            auto &midi = h.project().muxSection().midi();
+            midi.setBusScope(MuxMidiConfig::BusScope::AllTracks);
+            midi.setOctaInEnabled(true);
+            // mux, own clock, own clock in free play mode, mux ext: jump ahead on tracks 1, 3, 5, 7
+            for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
+                auto &track = h.project().track(t);
+                track.setClockSource(t < 2 ? Track::ClockSource::Mux : t < 6 ? Track::ClockSource::Track : Track::ClockSource::MuxExt);
+                if (t == 4 || t == 5) track.noteTrack().setPlayMode(Types::PlayMode::Free);
+                track.setFreezeJumpAhead(t % 2 == 0);
+            }
+            expectTrue(h.project().freezeReturnAll() == Project::FreezeReturn::Mixed);
+            h.simulator->wait(10);
+            auto note = [] (int n, bool on) { return on ? MidiMessage::makeNoteOn(14, n, 127) : MidiMessage::makeNoteOff(14, n); };
+            // the received clock: one pulse per 1/16. Frozen for the three 1/16s 5 - 7
+            std::vector<int> steps[CONFIG_TRACK_COUNT];
+            h.run(48 * 13, [&] (uint32_t tick) {
+                if (tick % 48 == 10) h.simulator->sendMidi(0, note(ClockNote, true));
+                if (tick % 48 == 30) h.simulator->sendMidi(0, note(ClockNote, false));
+                bool on = tick == 48 * 5 - 14, off = tick == 48 * 8 - 14;
+                if (on || off) {
+                    if (what == Stutter) h.engine().muxEngine().setStutter(on ? 1 : 0);
+                    if (what == Loop) h.engine().muxEngine().setStutter(on ? 2 : 0);
+                    if (what == Frz2) h.simulator->sendMidi(0, note(Frz2Note, on));
+                    if (what == Received) h.simulator->sendMidi(0, note(FreezeNote, on));
+                    if (what == Octa) h.simulator->sendMidi(0, MidiMessage::makeControlChange(10, 48, on ? 127 : 0));
+                }
+                if (tick % 48 == 28) for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) steps[t].push_back(h.trackEngine(t).as<NoteTrackEngine>().currentStep());
+            });
+            h.engine().muxEngine().setStutter(0);
+            bool own = what != Frz2 && what != Received;
+            for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
+                Steps expected = { 0, 1, 2, 3, 4 };
+                bool frozen = t < 6 || !own;    // mux ext tracks only follow the received freezes
+                for (int i = 0; i < 3; ++i) expected.push_back(!frozen ? 5 + i : what == Loop ? 3 + i % 2 : 4);
+                for (int i = 0; i < 5; ++i) expected.push_back(t % 2 == 0 || !frozen ? 8 + i : 5 + i);
+                expectSame(steps[t], expected, "return per track", what * 10 + t);
+            }
+        }
+        harness().project().clear();
+        harness().simulator->wait(20);
+    }
+
+    CASE("freeze return per track: VEL / MOD follow their track, linked tracks the track they link to") {
+        for (auto playMode : { Types::PlayMode::Aligned, Types::PlayMode::Free }) {
+            Harness &h = midiHarness();
+            using Kind = VelModSection::Kind;
+            for (int t : { 0, 1, 2, 3 }) {
+                h.project().track(t).noteTrack().setPlayMode(playMode);
+                h.project().velMod().settings(t, 0, Kind::Vel).setLength(16);
+                h.project().velMod().settings(t, 0, Kind::Mod).setLength(16);
+            }
+            h.project().setFreezeReturnAll(true);
+            h.project().track(1).setFreezeJumpAhead(false);     // mux clock
+            h.project().track(2).setClockSource(Track::ClockSource::Track);
+            h.project().track(3).setClockSource(Track::ClockSource::Track);
+            h.project().track(3).setFreezeJumpAhead(false);
+            // linked with the other setting
+            h.project().track(4).setLinkTrack(0);
+            h.project().track(4).setFreezeJumpAhead(false);
+            h.project().track(5).setLinkTrack(3);
+            h.simulator->wait(20);
+            Steps last;
+            h.run(48 * 11, [&] (uint32_t tick) {
+                if (tick == 48 * 5 - 14) h.engine().muxEngine().setStutter(1);
+                if (tick == 48 * 8 - 14) h.engine().muxEngine().setStutter(0);
+                if (tick == 48 * 9 + 24) {
+                    for (int t = 0; t < 6; ++t) last.push_back(h.trackEngine(t).as<NoteTrackEngine>().currentStep());
+                    for (int t = 0; t < 4; ++t) {
+                        const auto &engine = h.trackEngine(t).as<NoteTrackEngine>();
+                        last.push_back(engine.velModStep(Kind::Vel));
+                        last.push_back(engine.velModStep(Kind::Mod));
+                    }
+                }
+            });
+            expectSame(last, Steps({ 9, 6, 9, 6, 9, 6, 9, 9, 6, 6, 9, 9, 6, 6 }), "vel/mod return", int(playMode));
+        }
+        harness().project().clear();
+        harness().simulator->wait(20);
     }
 }
