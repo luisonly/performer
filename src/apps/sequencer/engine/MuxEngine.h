@@ -29,6 +29,11 @@ class Engine;
 // notes are passed on with the unit's own send settings, one message for one, in order and as soon as received (see
 // MuxMidiConfig::sendsMirror). Notes still on are released on transport stop and when the clock notes stop arriving.
 //
+// Pattern sync (doc/PATTERN_SYNC_SPEC.md, 1 - 4): a received pattern note selects that pattern on all tracks, in every
+// clock mode. The unit's own pattern changes are sent as a pattern note and, if on, as a program change to a Hermod+,
+// and restart every track (reset on pattern change). A received change is only passed on by the mirror, never sent
+// again or answered with a reset, so units connected both ways don't keep triggering each other.
+//
 // MuxSlave clock mode (doc/MUX_MIDI_SYNC_SPEC.md, 4): the local clock speed and freeze sequences are bypassed,
 // the received control notes drive the mux following tracks: each clock note is one pulse (applied on the next
 // local engine tick), a reset note restarts the tracks, the freeze note holds freeze. The pulse interval used
@@ -338,8 +343,18 @@ private:
     // loop length note (doc/STUTTER_LOOP_SPEC.md, 5), a short note like the clock note
     SoundingNote _soundingLoop;
     uint32_t _loopNoteGeneration = 0;
+    uint8_t outPorts() const;
     void sendLoopNote(int length, uint32_t offTicks);
     void loopNoteOff();
+
+    // pattern notes
+    bool receivePattern(MidiPort port, const MidiMessage &message);
+    void sendPatternNote(int pattern, float length);
+    void patternNoteOff();
+    static constexpr float PatternNoteLength = 0.02f;   // seconds: also sent while stopped, without ticks
+    SoundingNote _soundingPattern;
+    float _patternNoteTime = 0.f;       // until the note off, 0 = held (mirrored: until its note off is received)
+    int8_t _receivedPattern = -1;       // selected by a received pattern note, until the change takes effect
 
     // pattern reset: applied on the next tick. Reset points of the mux sequences and of the tracks on their own clock
     bool _patternResetPending = false;

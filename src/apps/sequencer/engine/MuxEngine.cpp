@@ -51,10 +51,75 @@ void MuxEngine::stop() {
 }
 
 void MuxEngine::patternChanged(int pattern, bool different) {
-    // stopped: transport start begins at step 1 anyway
-    if (_model.project().muxSection().resetOnPatternChange() && _engine.state().running()) {
+    bool received = pattern == _receivedPattern;
+    _receivedPattern = -1;
+
+    const auto &section = _model.project().muxSection();
+    const auto &midi = section.midi();
+    bool reset = section.resetOnPatternChange();
+    if (!different && !reset) {
+        return;
+    }
+
+    if (!received && midi.sendEnabled()) {
+        sendPatternNote(pattern, PatternNoteLength);
+    }
+    if (midi.hermodOut() != MuxMidiConfig::PatternPort::Off) {
+        send(midi.hermodOut() == MuxMidiConfig::PatternPort::Usb ? PortUsb : PortMidi,
+             MidiMessage::makeProgramChange(midi.hermodChannel(), MuxMidiConfig::HermodFirstProgram + pattern));
+    }
+    // received: the reset note follows on its own. Stopped: transport start begins at step 1 anyway
+    if (!received && reset && _engine.state().running()) {
         _patternResetPending = true;
     }
+}
+
+bool MuxEngine::receivePattern(MidiPort port, const MidiMessage &message) {
+    const auto &midi = _model.project().muxSection().midi();
+    if (!(message.isNoteOn() || message.isNoteOff()) || port == MidiPort::CvGate ||
+        !midi.patternInMatches(port == MidiPort::UsbMidi) || message.channel() != midi.inChannel()) {
+        return false;
+    }
+    int pattern = midi.inPattern(message.note());
+    if (pattern < 0) {
+        return false;
+    }
+
+    updateMirror();
+    if (message.isNoteOn()) {
+        if (_mirroring) {
+            sendPatternNote(pattern, 0.f);
+        }
+        // like selecting it on the pattern page: not while a snapshot is active
+        auto &playState = _model.project().playState();
+        if (!playState.snapshotActive()) {
+            bool synced = midi.patternInAsPage() &&
+                _model.settings().userSettings().get<PatternChange>(SettingPatternChange)->getValue() == 1;
+            _receivedPattern = pattern;
+            playState.selectPattern(pattern, synced ? PlayState::Synced : PlayState::Immediate);
+        }
+    } else if (_mirroring && _patternNoteTime <= 0.f && _soundingPattern.note == midi.patternNote() + pattern) {
+        patternNoteOff();
+    }
+    return true;
+}
+
+void MuxEngine::sendPatternNote(int pattern, float length) {
+    patternNoteOff();
+    const auto &midi = _model.project().muxSection().midi();
+    _soundingPattern.ports = outPorts();
+    _soundingPattern.channel = midi.outChannel();
+    _soundingPattern.note = midi.patternNote() + pattern;
+    _patternNoteTime = length;
+    send(_soundingPattern.ports, MidiMessage::makeNoteOn(_soundingPattern.channel, _soundingPattern.note, 127));
+}
+
+void MuxEngine::patternNoteOff() {
+    if (_soundingPattern.ports) {
+        send(_soundingPattern.ports, MidiMessage::makeNoteOff(_soundingPattern.channel, _soundingPattern.note));
+        _soundingPattern.ports = 0;
+    }
+    _patternNoteTime = 0.f;
 }
 
 bool MuxEngine::tick(uint32_t tick) {
@@ -417,6 +482,14 @@ void MuxEngine::tickOutputs(bool reset, bool pulse, bool stopped, uint32_t inter
     }
 }
 
+uint8_t MuxEngine::outPorts() const {
+    switch (_model.project().muxSection().midi().outPort()) {
+    case MuxMidiConfig::Port::Midi: return PortMidi;
+    case MuxMidiConfig::Port::Usb:  return PortUsb;
+    default:                        return PortMidi | PortUsb;
+    }
+}
+
 void MuxEngine::noteOn(MuxMidiConfig::Control control) {
     if (control == MuxMidiConfig::Clock) {
         ++_stats.sentClockOns;
@@ -429,11 +502,7 @@ void MuxEngine::noteOn(MuxMidiConfig::Control control) {
 
     const auto &midi = _model.project().muxSection().midi();
     auto &sounding = _sounding[control];
-    switch (midi.outPort()) {
-    case MuxMidiConfig::Port::Midi: sounding.ports = PortMidi; break;
-    case MuxMidiConfig::Port::Usb:  sounding.ports = PortUsb; break;
-    default:                        sounding.ports = PortMidi | PortUsb; break;
-    }
+    sounding.ports = outPorts();
     sounding.channel = midi.outChannel();
     sounding.note = midi.outNote(control);
     send(sounding.ports, MidiMessage::makeNoteOn(sounding.channel, sounding.note, 127));
@@ -456,16 +525,13 @@ void MuxEngine::allNotesOff() {
         noteOff(MuxMidiConfig::Control(i));
     }
     loopNoteOff();
+    patternNoteOff();
 }
 
 void MuxEngine::sendLoopNote(int length, uint32_t offTicks) {
     loopNoteOff();
     const auto &midi = _model.project().muxSection().midi();
-    switch (midi.outPort()) {
-    case MuxMidiConfig::Port::Midi: _soundingLoop.ports = PortMidi; break;
-    case MuxMidiConfig::Port::Usb:  _soundingLoop.ports = PortUsb; break;
-    default:                        _soundingLoop.ports = PortMidi | PortUsb; break;
-    }
+    _soundingLoop.ports = outPorts();
     _soundingLoop.loopLength = length;
     _soundingLoop.channel = midi.outChannel();
     _soundingLoop.note = midi.outLoopBaseNote() + clamp(length, 1, int(MuxMidiConfig::LoopNoteCount)) - 1;
@@ -619,7 +685,7 @@ bool MuxEngine::receiveOcta(MidiPort port, const MidiMessage &message) {
 }
 
 bool MuxEngine::receiveMidi(MidiPort port, const MidiMessage &message) {
-    if (receiveOcta(port, message)) {
+    if (receiveOcta(port, message) || receivePattern(port, message)) {
         return true;
     }
     if (!receiving() || !(message.isNoteOn() || message.isNoteOff())) {
@@ -747,6 +813,10 @@ bool MuxEngine::tickRemote(uint32_t tick) {
 
 void MuxEngine::update(float dt) {
     updateMirror();
+
+    if (_patternNoteTime > 0.f && (_patternNoteTime -= dt) <= 0.f) {
+        patternNoteOff();
+    }
 
     // octa freeze in switched off: the state is cleared
     if (!_model.project().muxSection().midi().octaInEnabled()) {

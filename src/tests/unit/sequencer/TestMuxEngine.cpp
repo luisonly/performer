@@ -4896,4 +4896,205 @@ UNIT_TEST("MuxEngine") {
         h.project().playState().selectPattern(0);
         h.simulator->wait(20);
     }
+
+    // doc/PATTERN_SYNC_SPEC.md, 1 - 3: pattern notes and the hermod+ program change
+    typedef std::vector<std::vector<int>> Notes;
+    auto patternNote = [] (Harness &h, int port, int note, bool on = true) {
+        h.simulator->sendMidi(port, on ? MidiMessage::makeNoteOn(14, note, 127) : MidiMessage::makeNoteOff(14, note));
+    };
+    auto patterns = [] (Harness &h) {
+        std::vector<int> result;
+        for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) result.push_back(h.trackEngine(t).pattern());
+        return result;
+    };
+    auto all = [] (int pattern) { return std::vector<int>(CONFIG_TRACK_COUNT, pattern); };
+    // program changes sent on a port: channel, program
+    auto programChanges = [] (const Harness &h, int port) {
+        std::vector<std::vector<int>> result;
+        for (const auto &e : h.midi.events) {
+            if (e.port == port && e.message.isProgramChange()) result.push_back({ e.message.channel(), e.message.programNumber() });
+        }
+        return result;
+    };
+
+    CASE("pattern in: notes 32 - 47 select pattern 1 - 16 in every clock mode, port setting, by hand still works, nothing sent back") {
+        for (auto mode : { ClockSetup::Mode::Master, ClockSetup::Mode::Slave, ClockSetup::Mode::MuxSlave }) {
+            Harness &h = midiHarness();
+            h.project().clockSetup().setMode(mode);
+            h.project().muxSection().midi().setOutSource(MuxMidiConfig::OutSource::Internal);
+            h.simulator->wait(20);
+            h.midi.events.clear();
+            patternNote(h, 0, 47);
+            patternNote(h, 0, 47, false);
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(15));
+            expectEqual(h.project().selectedPatternIndex(), 15);
+            patternNote(h, 0, 32);
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(0));
+            expectEqual(h.midi.noteMessages(), size_t(0));
+            // not locked: by hand, then by note
+            h.project().playState().selectPattern(6);
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(6));
+            patternNote(h, 0, 34);
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(2));
+            // USB only / off / another channel
+            patternNote(h, 1, 40);
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(2));
+            h.project().muxSection().midi().setPatternIn(MuxMidiConfig::PatternPort::Usb);
+            patternNote(h, 0, 41);
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(2));
+            patternNote(h, 1, 40);
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(8));
+            h.project().muxSection().midi().setPatternIn(MuxMidiConfig::PatternPort::Off);
+            patternNote(h, 0, 41);
+            patternNote(h, 1, 41);
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(8));
+            h.project().muxSection().midi().setPatternIn(MuxMidiConfig::PatternPort::Midi);
+            h.simulator->sendMidi(0, MidiMessage::makeNoteOn(3, 41, 127));
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(8));
+            // ignored during a snapshot, like the pattern page
+            h.project().playState().createSnapshot();
+            h.simulator->wait(5);
+            patternNote(h, 0, 41);
+            h.simulator->wait(5);
+            h.project().playState().revertSnapshot();
+            h.simulator->wait(5);
+            expectTrue(patterns(h) == all(8));
+            h.project().clear();
+            h.simulator->wait(20);
+        }
+    }
+
+    CASE("pattern in: immediate switches on the next tick, as pattern page follows its sync setting; no reset without a reset note") {
+        Harness &h = resetSetup();
+        auto *setting = h.app->model.settings().userSettings().get<PatternChange>(SettingPatternChange);
+        int before = setting->getValue();
+        setting->setValue(1);   // sync
+        auto &midi = h.project().muxSection().midi();
+        h.run(768 + 60, [&] (uint32_t tick) {
+            if (tick == 220) patternNote(h, 0, 33);
+            if (tick == 223) {
+                expectTrue(patterns(h) == all(1));
+                expectTrue(stepsOf(h) == Steps({ 4, 4, 4, 4 }));
+                midi.setPatternInAsPage(true);
+            }
+            if (tick == 300) patternNote(h, 0, 34);
+            if (tick == 760) expectTrue(patterns(h) == all(1));
+            if (tick == 772) expectTrue(patterns(h) == all(2));     // on the bar
+        });
+        setting->setValue(before);
+        expectTrue(h.midi.ticks(true, ResetNote).empty());
+        expectTrue(h.midi.ticks(true, 33).empty() && h.midi.ticks(true, 34).empty());
+    }
+
+    CASE("pattern out: pattern note, then reset note, at the change; hermod+ program change; also stopped, one track, reselect") {
+        Harness &h = resetSetup();
+        auto &midi = h.project().muxSection().midi();
+        midi.setHermodOut(MuxMidiConfig::PatternPort::Midi);
+        h.run(700, [&] (uint32_t tick) {
+            if (tick == 220) h.project().playState().selectPattern(4);
+            if (tick == 400) h.project().playState().selectPattern(4);
+            if (tick == 600) h.project().playState().selectTrackPattern(5, 9);
+        });
+        // order around the first change: program change and pattern note, reset, clock of the first step
+        std::vector<int> order;
+        for (const auto &e : h.midi.events) {
+            if (e.tick < 219 || e.tick > 222 || e.port != 0) continue;
+            if (e.message.isProgramChange()) order.push_back(1000 + e.message.programNumber());
+            else if (e.message.isNoteOn()) order.push_back(e.message.note());
+        }
+        for (int x : order) printf("sent %d\n", x);
+        expectTrue(order == Steps({ 36, 1004, 14, 13 }));
+        expectEqual(h.midi.ticks(true, 36).size(), size_t(2));
+        expectEqual(h.midi.ticks(false, 36).size(), size_t(2));
+        expectEqual(h.midi.ticks(true, 41).size(), size_t(1));
+        expectTrue(programChanges(h, 0) == Notes({ { 15, 4 }, { 15, 4 }, { 15, 9 } }));
+        expectTrue(programChanges(h, 1).empty());
+
+        // stopped: pattern note (with its note off) and program change, no reset
+        h.midi.events.clear();
+        midi.setHermodOut(MuxMidiConfig::PatternPort::Usb);
+        midi.setHermodChannel(2);
+        h.project().playState().selectPattern(7);
+        h.simulator->wait(60);
+        expectEqual(h.midi.ticks(true, 39).size(), size_t(1));
+        expectEqual(h.midi.ticks(false, 39).size(), size_t(1));
+        expectEqual(h.midi.noteMessages(), size_t(2));
+        expectTrue(programChanges(h, 1) == Notes({ { 2, 7 } }));
+
+        // a received change sends the program change only
+        h.midi.events.clear();
+        patternNote(h, 0, 35);
+        h.simulator->wait(60);
+        expectEqual(h.midi.noteMessages(), size_t(0));
+        expectTrue(programChanges(h, 1) == Notes({ { 2, 3 } }));
+
+        // reset on pattern change off: reselecting sends nothing, a change does
+        h.project().muxSection().setResetOnPatternChange(false);
+        h.midi.events.clear();
+        h.project().playState().selectPattern(3);
+        h.simulator->wait(60);
+        expectTrue(h.midi.events.empty());
+        h.project().playState().selectPattern(5);
+        h.simulator->wait(60);
+        expectEqual(h.midi.noteMessages(), size_t(2));
+        // mux midi out off: no pattern note
+        midi.setSendEnabled(false);
+        h.simulator->wait(5);
+        h.midi.events.clear();
+        h.project().playState().selectPattern(6);
+        h.simulator->wait(60);
+        expectEqual(h.midi.noteMessages(), size_t(0));
+        h.project().clear();
+        h.simulator->wait(20);
+    }
+
+    CASE("pattern sync chain A -> B -> C: B passes pattern and reset on once, no second reset; a change by hand on B goes to C") {
+        // A: a master changes to pattern 2 at tick 220
+        Harness &h = midiHarness();
+        h.setupNoteTracks(1);
+        h.run(500, [&] (uint32_t tick) {
+            if (tick == 220) h.project().playState().selectPattern(1);
+        });
+        auto feed = h.midi.events;
+        // B, then C: MuxSlaves, each fed with what the unit before sent
+        for (const char *unit : { "B", "C" }) {
+            h.project().clear();
+            h.setupNoteTracks();
+            h.setupNoteTracks(1);
+            h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+            h.simulator->wait(20);
+            expectTrue(patterns(h) == all(0));
+            h.midi.events.clear();
+            std::vector<int> steps;
+            h.runSlave(feed, 450, [&] (uint32_t tick) {
+                if (tick == 232) steps.push_back(h.trackEngine(0).as<NoteTrackEngine>().currentStep());
+            });
+            printf("%s step %d\n", unit, steps[0]);
+            expectEqual(steps[0], 0);
+            expectTrue(patterns(h) == all(1));
+            expectEqual(h.midi.ticks(true, 33).size(), size_t(1));
+            expectEqual(h.midi.ticks(false, 33).size(), size_t(1));
+            expectEqual(h.midi.ticks(true, ResetNote).size(), size_t(1));
+            feed = h.midi.events;
+        }
+        // by hand on a mirroring unit: its own pattern and reset note
+        h.midi.events.clear();
+        h.runSlave(feed, 450, [&] (uint32_t tick) {
+            if (tick == 400) h.project().playState().selectPattern(8);
+        });
+        expectEqual(h.midi.ticks(true, 40).size(), size_t(1));
+        expectEqual(h.midi.ticks(false, 40).size(), size_t(1));
+        expectEqual(h.midi.ticks(true, ResetNote).size(), size_t(2));
+        h.project().clear();
+        h.simulator->wait(20);
+    }
 }
