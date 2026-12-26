@@ -152,11 +152,19 @@ void Engine::update() {
         // tick mux section before the tracks, so following tracks see this tick's clock value and freeze state
         // mux reset measure (or received reset in MuxSlave): mux following tracks go back to their first step,
         // played on this tick. With ext mux in, the received reset restarts the Mux Ext tracks only.
+        // A pattern reset restarts every track, also the ones on their own clock.
         bool muxReset = _muxEngine.tick(tick);
         bool extReset = _muxEngine.extReset();
-        if (muxReset || extReset) {
+        bool trackReset = _muxEngine.trackReset();
+        if (muxReset || extReset || trackReset) {
             for (auto trackEngine : _trackEngines) {
-                if (trackEngine->usesMuxClock() && (trackEngine->usesRemoteMux() ? extReset : muxReset)) {
+                if (trackEngine->usesMuxClock()) {
+                    if (trackEngine->usesRemoteMux() ? extReset : muxReset) {
+                        trackEngine->restart();
+                    }
+                } else if (trackReset && trackEngine->trackMode() != Track::TrackMode::MidiCv) {
+                    // in the middle of a step: its gate ends now, the track counts from this tick
+                    trackEngine->releaseGates();
                     trackEngine->restart();
                 }
             }
@@ -641,6 +649,11 @@ void Engine::updatePlayState(bool ticked) {
 
     bool changedPatterns = false;
 
+    // mux section: pattern of the first track with a request, and whether any track gets another pattern.
+    // Going into or out of a snapshot is not a pattern change.
+    int newPattern = -1;
+    bool differentPattern = false;
+
     if (hasRequests) {
         int muteRequests = PlayState::TrackState::ImmediateMuteRequest |
             (handleSyncedRequests ? PlayState::TrackState::SyncedMuteRequest : 0) |
@@ -660,6 +673,11 @@ void Engine::updatePlayState(bool ticked) {
 
             // handle pattern requests
             if (trackState.hasRequests(patternRequests)) {
+                int pattern = trackState.requestedPattern();
+                if (pattern < CONFIG_PATTERN_COUNT && trackState.pattern() < CONFIG_PATTERN_COUNT) {
+                    newPattern = newPattern < 0 ? pattern : newPattern;
+                    differentPattern = differentPattern || pattern != trackState.pattern();
+                }
                 trackState.setPattern(trackState.requestedPattern());
                 changedPatterns = true;
             }
@@ -678,7 +696,18 @@ void Engine::updatePlayState(bool ticked) {
         }
     }
 
+    if (newPattern >= 0) {
+        _muxEngine.patternChanged(newPattern, differentPattern);
+    }
+
     // handle song requests
+
+    // a new song slot counts as a pattern change (option on the mux midi page), a repeated slot doesn't
+    auto songPatternChanged = [&] () {
+        if (_project.muxSection().midi().songPatternChange()) {
+            _muxEngine.patternChanged(playState.trackState(0).pattern(), true);
+        }
+    };
 
     auto activateSongSlot = [&] (const Song::Slot &slot) {
         for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
@@ -703,6 +732,7 @@ void Engine::updatePlayState(bool ticked) {
             int requestedSlot = songState.requestedSlot();
             if (requestedSlot >= 0 && requestedSlot < song.slotCount()) {
                 activateSongSlot(song.slot(requestedSlot));
+                songPatternChanged();
                 songState.setCurrentSlot(requestedSlot);
                 songState.setCurrentRepeat(0);
                 songState.setPlaying(true);
@@ -780,6 +810,9 @@ void Engine::updatePlayState(bool ticked) {
                 }
                 // update patterns
                 activateSongSlot(song.slot(songState.currentSlot()));
+                if (songState.currentSlot() != currentSlot) {
+                    songPatternChanged();
+                }
                 for (int trackIndex = 0; trackIndex < CONFIG_TRACK_COUNT; ++trackIndex) {
                     _trackEngines[trackIndex]->restart();
                 }

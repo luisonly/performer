@@ -19,6 +19,10 @@ void MuxEngine::reset() {
     _seqRun.spent = false;
     _pulseCounter = 0;
     _pulseStarted = false;
+    _patternResetPending = false;
+    _trackReset = false;
+    _muxOrigin = 0;
+    _trackOrigin = 0;
     allNotesOff();
     resetRemote();
     _octaFrozen = false;
@@ -32,6 +36,7 @@ void MuxEngine::reset() {
 void MuxEngine::stop() {
     _stoppedTime = 0.f;
     _manualFreeze = false;
+    _patternResetPending = false;
     _octaFrozen = false;
     // stopped while frozen: the octatrack gets its release value
     releaseOctaOut();
@@ -45,15 +50,33 @@ void MuxEngine::stop() {
     }
 }
 
+void MuxEngine::patternChanged(int pattern, bool different) {
+    // stopped: transport start begins at step 1 anyway
+    if (_model.project().muxSection().resetOnPatternChange() && _engine.state().running()) {
+        _patternResetPending = true;
+    }
+}
+
 bool MuxEngine::tick(uint32_t tick) {
+    bool patternReset = _patternResetPending;
+    _patternResetPending = false;
+    _trackReset = patternReset;
+    if (_trackReset) {
+        _trackOrigin = tick;
+    }
+
     if (remote()) {
-        // local mux section bypassed, only received notes are sent (mux midi mirror)
+        // local mux section bypassed, only received notes are sent (mux midi mirror), and the unit's own pattern resets
         updateMirror();
         if (!_mirroring) {
             allNotesOff();
         }
-        bool reset = tickRemote(tick);
+        releaseShortNotes();
+        bool reset = tickRemote(tick) || patternReset;
         _extReset = reset;
+        if (patternReset) {
+            sendReset(_remotePeriod / 2);
+        }
         updateLoopGeneration();
         // clock outputs follow the received notes, pulse width capped by the time between the last two clock notes
         bool start = _startPending;
@@ -63,10 +86,13 @@ bool MuxEngine::tick(uint32_t tick) {
         return reset;
     }
 
-    // mux reset measure: sequences count ticks from the last mux reset
+    // mux reset measure: sequences count ticks from the last mux reset, the measures from the last pattern reset
+    if (patternReset) {
+        _muxOrigin = tick;
+    }
     uint32_t muxResetDivisor = _model.project().muxSection().resetMeasure() * _engine.measureDivisor();
-    uint32_t sequenceTick = muxResetDivisor == 0 ? tick : tick % muxResetDivisor;
-    bool muxReset = muxResetDivisor != 0 && sequenceTick == 0;
+    uint32_t sequenceTick = muxResetDivisor == 0 ? tick - _muxOrigin : (tick - _muxOrigin) % muxResetDivisor;
+    bool muxReset = patternReset || (muxResetDivisor != 0 && sequenceTick == 0);
 
     // freeze first, so the clock speed sequence sees this tick's freeze state (freeze mux clk)
     if (tickSequence(_freezeState, freezeSequence(), sequenceTick)) {
@@ -89,9 +115,9 @@ bool MuxEngine::tick(uint32_t tick) {
 
     // ext mux in: the received notes, for the Mux Ext tracks (their reset is separate from the mux reset measure)
     if (extIn()) {
-        _extReset = tickRemote(tick);
+        _extReset = tickRemote(tick) || patternReset;
     } else {
-        _extReset = false;
+        _extReset = patternReset;
         _remotePulse = false;
     }
 
@@ -282,10 +308,8 @@ bool MuxEngine::clockStopped() const {
 // mux midi out
 //----------------------------------------
 
-void MuxEngine::tickMidi(bool muxReset) {
-    updateMirror();
-
-    // release clock / reset notes after half a pulse interval
+// release clock / reset / loop notes after half a pulse interval
+void MuxEngine::releaseShortNotes() {
     for (int i = 0; i < MuxMidiConfig::ControlCount; ++i) {
         auto &sounding = _sounding[i];
         if (sounding.ports && sounding.offCountdown > 0 && --sounding.offCountdown == 0) {
@@ -295,6 +319,19 @@ void MuxEngine::tickMidi(bool muxReset) {
     if (_soundingLoop.ports && _soundingLoop.offCountdown > 0 && --_soundingLoop.offCountdown == 0) {
         loopNoteOff();
     }
+}
+
+// the unit's own reset: also sent while mirroring and in MuxSlave (a pattern change by hand on a unit inside a chain)
+void MuxEngine::sendReset(uint32_t offTicks) {
+    if (_model.project().muxSection().midi().sendEnabled()) {
+        noteOn(MuxMidiConfig::Reset);
+        _sounding[MuxMidiConfig::Reset].offCountdown = std::max(uint32_t(1), offTicks);
+    }
+}
+
+void MuxEngine::tickMidi(bool muxReset) {
+    updateMirror();
+    releaseShortNotes();
 
     // pulse clock (mux div 1), stepped even when not sending so it is in phase when sending is enabled
     uint32_t interval = uint32_t(clockValue()) * MuxClockSequence::TicksPerUnit;
@@ -314,6 +351,9 @@ void MuxEngine::tickMidi(bool muxReset) {
         if (!_mirroring) {
             allNotesOff();
         }
+        if (_trackReset) {
+            sendReset(interval / 2);
+        }
         return;
     }
 
@@ -321,8 +361,7 @@ void MuxEngine::tickMidi(bool muxReset) {
 
     // reset goes out before the clock pulse of the same tick
     if (muxReset) {
-        noteOn(MuxMidiConfig::Reset);
-        _sounding[MuxMidiConfig::Reset].offCountdown = offTicks;
+        sendReset(offTicks);
     }
     if (pulse) {
         noteOn(MuxMidiConfig::Clock);

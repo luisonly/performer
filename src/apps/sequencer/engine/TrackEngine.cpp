@@ -6,6 +6,10 @@ bool TrackEngine::usesRemoteMux() const {
     return usesMuxClock() && (_engine.muxEngine().remote() || usesExtMux());
 }
 
+uint32_t TrackEngine::ownTick(uint32_t tick) const {
+    return tick - _engine.muxEngine().trackOrigin();
+}
+
 TrackEngine::MuxStep TrackEngine::muxTick() {
     const auto &muxEngine = _engine.muxEngine();
     bool remoteTrack = usesRemoteMux();

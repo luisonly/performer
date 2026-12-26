@@ -30,7 +30,14 @@ public:
         InRepeatNote,
         InLoopNote,
         ExtMuxIn,
-        ExtFreezeToMux,
+        BusScope,
+        // pattern change (doc/PATTERN_SYNC_SPEC.md)
+        PatternIn,
+        PatternInSync,
+        PatternNote,
+        SongPatternChange,
+        HermodOut,
+        HermodChannel,
         // octa freeze (doc/OCTA_FREEZE_SPEC.md), CC 48 shown in the header
         OctaInEnabled,
         OctaInPort,
@@ -47,7 +54,8 @@ public:
     };
 
     static bool isSendItem(int row) { return row <= OutLoopNote; }
-    static bool isReceiveItem(int row) { return row >= InPort && row <= ExtFreezeToMux; }
+    static bool isReceiveItem(int row) { return row >= InPort && row <= BusScope; }
+    static bool isPatternItem(int row) { return row >= PatternIn && row <= HermodChannel; }
     static bool isOctaItem(int row) { return row >= OctaInEnabled && row <= OctaOutRelease; }
 
     // Conflicts with other MIDI users:
@@ -59,6 +67,9 @@ public:
     // - octa in and out on the same channel and port: a CC sent back could loop
     // - a clock / reset / freeze / repeat note inside the loop note range (base .. base + 7), or two of them the same
     // - ext mux in and mux midi out on the same channel and port: the unit would hear its own notes
+    // - pattern notes: listened to by routes and MIDI/CV tracks like the control notes (Pattern In port), or overlapping
+    //   the control or loop notes
+    // - hermod+ pattern out on the channel of the unit's own program changes
     // - received notes passed on to the USB port and channel they come from
     struct ConflictReport {
         int count = 0;
@@ -93,8 +104,15 @@ public:
             int base = midi.inLoopBaseNote();
             return base <= high && base + MuxMidiConfig::LoopNoteCount - 1 >= low;
         };
-        auto sourceMatches = [&] (const MidiSourceConfig &source) {
-            return portMatches(midi.inPort(), source.port()) && (source.isOmni() || source.channel() == midi.inChannel());
+        auto channelMatches = [&] (const MidiSourceConfig &source) {
+            return source.isOmni() || source.channel() == midi.inChannel();
+        };
+        // the port and channel match and a control, loop or pattern note is in the range
+        auto listens = [&] (const MidiSourceConfig &source, int low, int high) {
+            bool usb = source.port() == Types::MidiPort::UsbMidi;
+            return channelMatches(source) && (
+                (portMatches(midi.inPort(), source.port()) && listensToControlNote(low, high)) ||
+                (midi.patternInMatches(usb) && midi.patternNote() <= high && midi.patternNote() + MuxMidiConfig::PatternNoteCount - 1 >= low));
         };
 
         // receive: routes
@@ -105,19 +123,16 @@ public:
                 continue;
             }
             const auto &midiSource = route.midiSource();
-            if (!sourceMatches(midiSource.source())) {
-                continue;
-            }
             switch (midiSource.event()) {
             case Routing::MidiSource::Event::NoteMomentary:
             case Routing::MidiSource::Event::NoteToggle:
             case Routing::MidiSource::Event::NoteVelocity:
-                if (listensToControlNote(midiSource.note(), midiSource.note())) {
+                if (listens(midiSource.source(), midiSource.note(), midiSource.note())) {
                     report.add("Route", i);
                 }
                 break;
             case Routing::MidiSource::Event::NoteRange:
-                if (listensToControlNote(midiSource.note(), midiSource.note() + midiSource.noteRange() - 1)) {
+                if (listens(midiSource.source(), midiSource.note(), midiSource.note() + midiSource.noteRange() - 1)) {
                     report.add("Route", i);
                 }
                 break;
@@ -133,7 +148,7 @@ public:
                 continue;
             }
             const auto &midiCvTrack = track.midiCvTrack();
-            if (sourceMatches(midiCvTrack.source()) && listensToControlNote(midiCvTrack.lowNote(), midiCvTrack.highNote())) {
+            if (listens(midiCvTrack.source(), midiCvTrack.lowNote(), midiCvTrack.highNote())) {
                 report.add("Track", i);
             }
         }
@@ -198,6 +213,16 @@ public:
             report.add("SameNote", -1);
         }
 
+        if (midi.patternNoteOverlap()) {
+            report.add("PatNote", -1);
+        }
+
+        // hermod+: the unit's own program changes go out on channel 1 of both ports
+        if (midi.hermodOut() != MuxMidiConfig::PatternPort::Off && midi.hermodChannel() == 0 &&
+            project.midiIntegrationProgramChangesEnabled()) {
+            report.add("HermodCh", -1);
+        }
+
         if (midi.extEchoRisk(project.clockSetup().mode() == ClockSetup::Mode::MuxSlave)) {
             report.add("ExtEcho", -1);
         }
@@ -252,7 +277,13 @@ public:
         case InRepeatNote:  midi.editInNote(MuxMidiConfig::Repeat, value, shift); break;
         case InLoopNote:    midi.editInLoopBaseNote(value, shift); break;
         case ExtMuxIn:      midi.editExtMuxIn(value, shift); break;
-        case ExtFreezeToMux:midi.editExtFreezeToMux(value, shift); break;
+        case BusScope:      midi.editBusScope(value, shift); break;
+        case PatternIn:     midi.editPatternIn(value, shift); break;
+        case PatternInSync: midi.editPatternInAsPage(value, shift); break;
+        case PatternNote:   midi.editPatternNote(value, shift); break;
+        case SongPatternChange: midi.editSongPatternChange(value, shift); break;
+        case HermodOut:     midi.editHermodOut(value, shift); break;
+        case HermodChannel: midi.editHermodChannel(value, shift); break;
         case OctaInEnabled: midi.editOctaInEnabled(value, shift); break;
         case OctaInPort:    midi.editOctaInPort(value, shift); break;
         case OctaInChannel: midi.editOctaInChannel(value, shift); break;
@@ -271,10 +302,14 @@ public:
         switch (Item(row)) {
         case SendEnabled:
         case ExtMuxIn:
-        case ExtFreezeToMux:
+        case PatternInSync:
+        case SongPatternChange:
         case OctaInEnabled:
         case OctaOutEnabled:return 2;
         case OutSource:     return int(MuxMidiConfig::OutSource::Last);
+        case BusScope:      return int(MuxMidiConfig::BusScope::Last);
+        case PatternIn:
+        case HermodOut:     return int(MuxMidiConfig::PatternPort::Last);
         case OutPort:
         case InPort:
         case OctaInPort:
@@ -282,6 +317,7 @@ public:
         case OutChannel:
         case InChannel:
         case OctaInChannel:
+        case HermodChannel:
         case OctaOutChannel:return 16;
         default:            break;
         }
@@ -293,7 +329,12 @@ public:
         switch (Item(row)) {
         case SendEnabled:   return midi.sendEnabled() ? 1 : 0;
         case ExtMuxIn:      return midi.extMuxIn() ? 1 : 0;
-        case ExtFreezeToMux:return midi.extFreezeToMux() ? 1 : 0;
+        case BusScope:      return int(midi.busScope());
+        case PatternIn:     return int(midi.patternIn());
+        case PatternInSync: return midi.patternInAsPage() ? 1 : 0;
+        case SongPatternChange: return midi.songPatternChange() ? 1 : 0;
+        case HermodOut:     return int(midi.hermodOut());
+        case HermodChannel: return midi.hermodChannel();
         case OutSource:     return int(midi.outSource());
         case OutPort:       return int(midi.outPort());
         case InPort:        return int(midi.inPort());
@@ -318,7 +359,12 @@ public:
         switch (Item(row)) {
         case SendEnabled:   midi.setSendEnabled(index == 1); break;
         case ExtMuxIn:      midi.setExtMuxIn(index == 1); break;
-        case ExtFreezeToMux:midi.setExtFreezeToMux(index == 1); break;
+        case BusScope:      midi.setBusScope(MuxMidiConfig::BusScope(index)); break;
+        case PatternIn:     midi.setPatternIn(MuxMidiConfig::PatternPort(index)); break;
+        case PatternInSync: midi.setPatternInAsPage(index == 1); break;
+        case SongPatternChange: midi.setSongPatternChange(index == 1); break;
+        case HermodOut:     midi.setHermodOut(MuxMidiConfig::PatternPort(index)); break;
+        case HermodChannel: midi.setHermodChannel(index); break;
         case OutSource:     midi.setOutSource(MuxMidiConfig::OutSource(index)); break;
         case OutPort:       midi.setOutPort(MuxMidiConfig::Port(index)); break;
         case InPort:        midi.setInPort(MuxMidiConfig::Port(index)); break;
@@ -358,7 +404,13 @@ private:
         case InRepeatNote:  return "In Repeat";
         case InLoopNote:    return "In Loop Base";
         case ExtMuxIn:      return "Ext Mux In";
-        case ExtFreezeToMux:return "Ext Frz to Mux";
+        case BusScope:      return "Bus Frz/Reset";
+        case PatternIn:     return "Pattern In";
+        case PatternInSync: return "Pattern In Sync";
+        case PatternNote:   return "Pattern Note";
+        case SongPatternChange: return "Song Pat Change";
+        case HermodOut:     return "Hermod+ Pat Out";
+        case HermodChannel: return "Hermod+ Channel";
         case OctaInEnabled: return "Octa In";
         case OctaInPort:    return "Octa In Port";
         case OctaInChannel: return "Octa In Ch";
@@ -394,7 +446,13 @@ private:
         case InRepeatNote:  midi.printInNote(MuxMidiConfig::Repeat, str); break;
         case InLoopNote:    midi.printInLoopBaseNote(str); break;
         case ExtMuxIn:      midi.printExtMuxIn(str); break;
-        case ExtFreezeToMux:midi.printExtFreezeToMux(str); break;
+        case BusScope:      midi.printBusScope(str); break;
+        case PatternIn:     midi.printPatternIn(str); break;
+        case PatternInSync: midi.printPatternInAsPage(str); break;
+        case PatternNote:   midi.printPatternNote(str); break;
+        case SongPatternChange: midi.printSongPatternChange(str); break;
+        case HermodOut:     midi.printHermodOut(str); break;
+        case HermodChannel: midi.printHermodChannel(str); break;
         case OctaInEnabled: midi.printOctaInEnabled(str); break;
         case OctaInPort:    midi.printOctaInPort(str); break;
         case OctaInChannel: midi.printOctaInChannel(str); break;

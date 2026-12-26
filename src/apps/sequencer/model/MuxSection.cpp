@@ -183,9 +183,19 @@ void MuxMidiConfig::clear() {
     _outLoopBaseNote = DefaultLoopBaseNote;
     _inLoopBaseNote = DefaultLoopBaseNote;
     _extMuxIn = true;
-    _extFreezeToMux = false;
+    _busScope = BusScope::AllTracks;
     _outSource = OutSource::Auto;
     clearOcta();
+    clearPatternSync();
+}
+
+void MuxMidiConfig::clearPatternSync() {
+    _patternNote = DefaultPatternNote;
+    setPatternIn(PatternPort::Midi);
+    _patternInAsPage = false;
+    _songPatternChange = true;
+    setHermodOut(PatternPort::Off);
+    _hermodChannel = DefaultHermodChannel;
 }
 
 void MuxMidiConfig::clearOcta() {
@@ -233,10 +243,16 @@ void MuxMidiConfig::write(VersionedSerializedWriter &writer) const {
     writer.write(_outLoopBaseNote);
     writer.write(_inLoopBaseNote);
     writer.write(_extMuxIn);
-    writer.write(_extFreezeToMux);
+    writer.write(_busScope);
     writer.write(_outSource);
     writer.write(_outNotes[Repeat]);
     writer.write(_inNotes[Repeat]);
+    writer.write(_patternNote);
+    writer.write(uint8_t(_patternIn));
+    writer.write(uint8_t(_patternInAsPage));
+    writer.write(uint8_t(_songPatternChange));
+    writer.write(uint8_t(_hermodOut));
+    writer.write(uint8_t(_hermodChannel));
 }
 
 void MuxMidiConfig::read(VersionedSerializedReader &reader) {
@@ -281,10 +297,12 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     // ext mux in added in Version52, older projects load both off
     if (reader.dataVersion() >= ProjectVersion::Version52) {
         reader.read(_extMuxIn);
-        reader.read(_extFreezeToMux);
+        // before Version59 this was ext freeze to mux tracks (off / on)
+        reader.read(_busScope);
+        setBusScope(_busScope);
     } else {
         _extMuxIn = false;
-        _extFreezeToMux = false;
+        _busScope = BusScope::MuxExt;
     }
     // out source added in Version56, older projects keep sending what they sent (a mux slave: nothing)
     if (reader.dataVersion() >= ProjectVersion::Version56) {
@@ -300,6 +318,23 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
     } else {
         _outNotes[Repeat] = DefaultNotes[Repeat];
         _inNotes[Repeat] = DefaultNotes[Repeat];
+    }
+    // pattern sync added in Version59, older projects get the defaults
+    clearPatternSync();
+    if (reader.dataVersion() >= ProjectVersion::Version59) {
+        reader.read(_patternNote);
+        setPatternNote(_patternNote);
+        uint8_t value;
+        reader.read(value);
+        setPatternIn(PatternPort(value));
+        reader.read(value);
+        _patternInAsPage = value;
+        reader.read(value);
+        _songPatternChange = value;
+        reader.read(value);
+        setHermodOut(PatternPort(value));
+        reader.read(value);
+        setHermodChannel(value);
     }
 
     // sanitize
@@ -320,6 +355,8 @@ void MuxMidiConfig::read(VersionedSerializedReader &reader) {
 void MuxSection::clear() {
     _resetMeasure = 0;
     _freezeClockRun = false;
+    _resetOnPatternChange = true;
+    _freezeJumpAhead = true;
     _midi.clear();
     for (int i = 0; i < SequenceCount; ++i) {
         clearPattern(i);
@@ -341,7 +378,9 @@ void MuxSection::write(VersionedSerializedWriter &writer) const {
     writeArray(writer, _freezeSequences);
     writer.write(_resetMeasure);
     _midi.write(writer);
-    writer.write(_freezeClockRun);
+    writer.write(bool(_freezeClockRun));
+    writer.write(bool(_resetOnPatternChange));
+    writer.write(bool(_freezeJumpAhead));
 }
 
 void MuxSection::read(VersionedSerializedReader &reader) {
@@ -354,6 +393,14 @@ void MuxSection::read(VersionedSerializedReader &reader) {
         _midi.read(reader);
     }
     // added in Version57, older projects load with Stop
-    _freezeClockRun = false;
-    reader.read(_freezeClockRun, ProjectVersion::Version57);
+    bool value = false;
+    reader.read(value, ProjectVersion::Version57);
+    _freezeClockRun = value;
+    // added in Version59: reset on pattern change is on in older projects too, they keep resuming after a freeze
+    value = true;
+    reader.read(value, ProjectVersion::Version59);
+    _resetOnPatternChange = value;
+    value = false;
+    reader.read(value, ProjectVersion::Version59);
+    _freezeJumpAhead = value;
 }

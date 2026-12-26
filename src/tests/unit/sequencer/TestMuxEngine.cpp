@@ -3646,6 +3646,7 @@ UNIT_TEST("MuxEngine") {
         velModSetup(h, 1, 16, 1, 16);
         h.setupNoteTracks(1);
         h.project().velMod().settings(0, 1, VelModSection::Kind::Mod).setLength(4);
+        h.project().muxSection().setResetOnPatternChange(false);
         auto r = velModRun(h, 48 * 12, [&] (uint32_t tick) {
             if (tick == 300) h.project().playState().selectPattern(1);
         });
@@ -4176,7 +4177,7 @@ UNIT_TEST("MuxEngine") {
         auto &midi = h.project().muxSection().midi();
         midi.setSendEnabled(true);
         midi.setExtMuxIn(extIn);
-        midi.setExtFreezeToMux(extFreezeToMux);
+        midi.setBusScope(extFreezeToMux ? MuxMidiConfig::BusScope::MuxTracks : MuxMidiConfig::BusScope::MuxExt);
         // the received notes come in on MIDI channel 15 (the defaults), the unit sends on USB, channel 16
         midi.setOutPort(MuxMidiConfig::Port::Usb);
         midi.setOutChannel(15);
@@ -4649,7 +4650,7 @@ UNIT_TEST("MuxEngine") {
         MuxMidiConfig midi;
         midi.clear();
         expectTrue(midi.extMuxIn());
-        expectFalse(midi.extFreezeToMux());
+        expectTrue(midi.busScope() == MuxMidiConfig::BusScope::AllTracks);
         expectFalse(midi.extEchoRisk(false));    // defaults: both MIDI (separate jacks), channel 15
         midi.setInPort(MuxMidiConfig::Port::Usb);
         midi.setOutPort(MuxMidiConfig::Port::Both);
@@ -4733,5 +4734,166 @@ UNIT_TEST("MuxEngine") {
 
     CASE("clock sources in MuxSlave: Mux and Mux Ext follow the received notes, Track the unit's own tempo") {
         expectClockCase(ClockSetup::Mode::MuxSlave, 20, 20, 16);
+    }
+
+    // doc/PATTERN_SYNC_SPEC.md, 4: reset on pattern change
+    // track 1 Mux, track 2 own clock (aligned), track 3 own clock (free), track 4 own clock curve, track 5 own clock arp
+    auto resetSetup = [] () -> Harness & {
+        Harness &h = midiHarness();
+        h.setupNoteTracks(1);
+        h.project().setTrackMode(3, Track::TrackMode::Curve);
+        for (int t : { 1, 2, 3 }) h.project().track(t).setClockSource(Track::ClockSource::Track);
+        h.project().track(2).noteTrack().setPlayMode(Types::PlayMode::Free);
+        for (int p : { 0, 1 }) h.project().curveSequence(3, p).setDivisor(12);
+        h.simulator->wait(20);
+        h.midi.events.clear();
+        h.dio.edges.clear();
+        return h;
+    };
+    auto stepsOf = [] (Harness &h) {
+        std::vector<int> steps;
+        for (int t : { 0, 1, 2 }) steps.push_back(h.trackEngine(t).as<NoteTrackEngine>().currentStep());
+        steps.push_back(h.trackEngine(3).as<CurveTrackEngine>().currentStep());
+        return steps;
+    };
+    typedef std::vector<int> Steps;
+
+    CASE("pattern reset: every track, both mux sequences and VEL / MOD restart, reset note and RST OUT; again on reselect") {
+        Harness &h = resetSetup();
+        h.run(48 * 16, [&] (uint32_t tick) {
+            const auto &mux = h.engine().muxEngine();
+            const auto &track1 = h.trackEngine(0).as<NoteTrackEngine>();
+            if (tick == 220) {
+                expectTrue(stepsOf(h) == Steps({ 4, 4, 4, 4 }));
+                expectEqual(track1.velModStep(VelModSection::Kind::Vel), 4);
+                h.project().playState().selectPattern(1);
+            }
+            // from the change on (tick 221) everything counts from step 1
+            if (tick == 224 || tick == 604) {
+                expectTrue(stepsOf(h) == Steps({ 0, 0, 0, 0 }));
+                expectEqual(track1.velModStep(VelModSection::Kind::Vel), 0);
+                expectEqual(mux.clockStep(), 0);
+                expectEqual(mux.freezeStep(), 0);
+            }
+            if (tick == 221 + 48 * 3 + 4) {
+                expectTrue(stepsOf(h) == Steps({ 3, 3, 3, 3 }));
+                expectEqual(mux.clockStep(), 3);
+            }
+            if (tick == 600) h.project().playState().selectPattern(1);     // the playing pattern again
+        });
+        expectTrue(h.midi.ticks(true, ResetNote) == std::vector<uint32_t>({ 221, 601 }));
+        expectEqual(h.midi.ticks(false, ResetNote).size(), size_t(2));
+        expectTrue(h.dio.ticks(1, true) == std::vector<uint32_t>({ 0, 221, 601 }));
+        // the reset note goes out before the clock note of the same tick
+        int reset = -1, clock = -1;
+        for (size_t i = 0; i < h.midi.events.size(); ++i) {
+            const auto &e = h.midi.events[i];
+            if (e.tick != 221 || !e.message.isNoteOn()) continue;
+            if (e.message.note() == ResetNote) reset = int(i);
+            if (e.message.note() == ClockNote) clock = int(i);
+        }
+        expectTrue(reset >= 0 && reset < clock);
+    }
+
+    CASE("pattern reset: off, stopped and snapshots: nothing happens") {
+        Harness &h = resetSetup();
+        h.project().muxSection().setResetOnPatternChange(false);
+        h.run(48 * 8, [&] (uint32_t tick) {
+            if (tick == 220) h.project().playState().selectPattern(1);
+            if (tick == 250) expectTrue(stepsOf(h) == Steps({ 5, 5, 5, 5 }));
+        });
+        expectTrue(h.midi.ticks(true, ResetNote).empty());
+        h.project().muxSection().setResetOnPatternChange(true);
+        h.simulator->wait(20);
+        h.midi.events.clear();
+        h.dio.edges.clear();
+        h.project().playState().selectPattern(0);
+        h.simulator->wait(50);
+        expectEqual(h.trackEngine(0).pattern(), 0);
+        expectTrue(h.midi.ticks(true, ResetNote).empty());
+        expectTrue(h.dio.ticks(1, true).empty());
+        h.run(48 * 12, [&] (uint32_t tick) {
+            if (tick == 100) h.project().playState().createSnapshot();
+            if (tick == 200) h.project().playState().commitSnapshot(3);
+            if (tick == 300) h.project().playState().createSnapshot();
+            if (tick == 400) h.project().playState().revertSnapshot();
+            if (tick == 490) expectTrue(stepsOf(h) == Steps({ 10, 10, 10, 10 }));
+        });
+        expectEqual(h.trackEngine(0).pattern(), 3);
+        expectTrue(h.midi.ticks(true, ResetNote).empty());
+    }
+
+    CASE("pattern reset: also when only one track changes; reset measures count from it; the arp starts at its first note") {
+        Harness &h = resetSetup();
+        h.project().setTrackMode(4, Track::TrackMode::Arp);
+        auto &arp = h.project().arpSequence(4, 0);
+        for (int i = 0; i < 12; ++i) arp.step(i).setGate(i < 5);
+        h.project().muxSection().setResetMeasure(1);
+        h.project().noteSequence(1, 0).setResetMeasure(1);
+        h.simulator->wait(20);
+        std::vector<int> arpSteps;
+        h.run(48 * 24, [&] (uint32_t tick) {
+            if (tick == 300) h.project().playState().selectTrackPattern(7, 1);
+            if (tick == 304) expectTrue(stepsOf(h) == Steps({ 0, 0, 0, 0 }));
+            if (tick == 304 || tick == 304 + 48) arpSteps.push_back(h.trackEngine(4).as<ArpTrackEngine>().currentStep());
+            // one bar after the reset, not at the transport's bar (768)
+            if (tick == 780) expectTrue(stepsOf(h) == Steps({ 9, 9, 9, 9 }));
+            if (tick == 301 + 768 + 4) expectTrue(stepsOf(h)[0] == 0 && stepsOf(h)[1] == 0);
+        });
+        expectTrue(h.midi.ticks(true, ResetNote) == std::vector<uint32_t>({ 0, 301, 1069 }));
+        for (int x : arpSteps) printf("arp step %d\n", x);
+        expectEqual(arpSteps[0], 0);
+        expectEqual(arpSteps[1], 1);
+        h.project().playState().selectPattern(0);
+    }
+
+    CASE("pattern reset: a new song slot resets (option), a repeated slot doesn't") {
+        for (bool option : { true, false }) {
+            Harness &h = resetSetup();
+            h.project().muxSection().midi().setSongPatternChange(option);
+            auto &song = h.project().song();
+            song.chainPattern(0);
+            song.chainPattern(1);
+            song.editRepeats(0, 1);
+            h.simulator->wait(20);
+            h.run(768 * 3 + 20, [&] (uint32_t tick) {
+                if (tick == 5) h.project().playState().playSong(0);
+            });
+            auto resets = h.midi.ticks(true, ResetNote);
+            for (auto t : resets) printf("option %d: reset at %u\n", option, t);
+            // slot 1 plays bars 1 and 2 (start: a new slot), slot 2 from bar 3
+            if (option) {
+                expectTrue(resets == std::vector<uint32_t>({ 6, 1536, 2304 }));
+            } else {
+                expectTrue(resets.empty());
+            }
+            h.project().playState().stopSong();
+            h.simulator->wait(20);
+        }
+    }
+
+    CASE("pattern reset: on a MuxSlave that mirrors: its tracks restart, the reset note goes on with the received ones") {
+        Harness &h = midiHarness();
+        h.setupNoteTracks(1);
+        h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+        h.simulator->wait(20);
+        h.midi.events.clear();
+        std::vector<MidiRecorder::Event> feed;
+        for (uint32_t t = 10; t < 700; t += 48) {
+            feed.push_back({ t, 0, MidiMessage::makeNoteOn(14, 13, 127) });
+            feed.push_back({ t + 24, 0, MidiMessage::makeNoteOff(14, 13) });
+        }
+        std::vector<int> steps;
+        h.runSlave(feed, 500, [&] (uint32_t tick) {
+            if (tick == 230) h.project().playState().selectPattern(1);  // step 5 plays since 202
+            if (tick == 225 || tick == 270 || tick == 320) steps.push_back(h.trackEngine(0).as<NoteTrackEngine>().currentStep());
+        });
+        for (int x : steps) printf("step %d\n", x);
+        expectTrue(steps == Steps({ 4, 0, 1 }));
+        expectEqual(h.midi.ticks(true, ResetNote).size(), size_t(1));
+        expectEqual(h.midi.ticks(false, ResetNote).size(), size_t(1));
+        h.project().clockSetup().setMode(ClockSetup::Mode::Auto);
+        h.project().playState().selectPattern(0);
+        h.simulator->wait(20);
     }
 }

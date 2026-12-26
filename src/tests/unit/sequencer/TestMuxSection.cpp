@@ -529,7 +529,10 @@ UNIT_TEST("MuxSection") {
         source.setChannel(0);
         expectEqual(MuxMidiListModel::conflicts(project).count, 0);
         source.setChannel(14);
+        // (the pattern notes 32-47 are listened to while Pattern In is on)
         project.track(4).midiCvTrack().setLowNote(36);
+        expectEqual(MuxMidiListModel::conflicts(project).count, 1);
+        project.muxSection().midi().setPatternIn(MuxMidiConfig::PatternPort::Usb);
         expectEqual(MuxMidiListModel::conflicts(project).count, 0);
         project.track(4).midiCvTrack().setLowNote(0);
         // USB only receive -> the MIDI port track does not conflict
@@ -1367,6 +1370,7 @@ UNIT_TEST("MuxSection") {
         project.track(4).midiCvTrack().setHighNote(40);
         expectEqual(MuxMidiListModel::conflicts(project).count, 1);
         project.track(4).midiCvTrack().setLowNote(32);
+        project.muxSection().midi().setPatternIn(MuxMidiConfig::PatternPort::Off);
         expectEqual(MuxMidiListModel::conflicts(project).count, 0);
         project.muxSection().midi().setOutNote(MuxMidiConfig::Clock, 25);
         auto report = MuxMidiListModel::conflicts(project);
@@ -1411,6 +1415,72 @@ UNIT_TEST("MuxSection") {
             expectEqual(b.midi().outLoopBaseNote(), 70);
             expectEqual(b.freezeClockRun(), latest);
         }
+        project.clear();
+    }
+
+    CASE("pattern sync settings: defaults, round trip, version 58 loads, pattern notes, conflicts") {
+        typedef MuxMidiConfig::PatternPort PatternPort;
+        typedef MuxMidiConfig::BusScope BusScope;
+        auto &project = projectARef();
+        project.clear();
+        auto &section = project.muxSection();
+        auto &midi = section.midi();
+        expectTrue(section.resetOnPatternChange() && section.freezeJumpAhead());
+        expectTrue(midi.busScope() == BusScope::AllTracks);
+        expectTrue(midi.patternIn() == PatternPort::Midi && !midi.patternInAsPage() && midi.songPatternChange());
+        expectTrue(midi.hermodOut() == PatternPort::Off);
+        expectEqual(midi.hermodChannel(), 15);
+        expectEqual(midi.patternNote(), 32);
+        expectEqual(midi.inPattern(31), -1);
+        expectEqual(midi.inPattern(32), 0);
+        expectEqual(midi.inPattern(47), 15);
+        expectEqual(midi.inPattern(48), -1);
+
+        section.setResetOnPatternChange(false);
+        section.setFreezeJumpAhead(true);
+        midi.setBusScope(BusScope::MuxTracks);
+        midi.setPatternIn(PatternPort::Usb);
+        midi.setPatternInAsPage(true);
+        midi.setSongPatternChange(false);
+        midi.setPatternNote(60);
+        midi.setHermodOut(PatternPort::Usb);
+        midi.setHermodChannel(3);
+        midi.setOctaOutRelease(5);
+        for (bool latest : { true, false }) {
+            auto version = latest ? ProjectVersion::Latest : ProjectVersion::Version58;
+            std::vector<uint8_t> buffer(256 * 1024);
+            MemoryWriter memoryWriter(buffer.data(), buffer.size());
+            VersionedSerializedWriter writer([&] (const void *data, size_t len) { memoryWriter.write(data, len); }, version);
+            section.write(writer);
+            if (!latest) {
+                // a version 58 file has neither the pattern sync bytes before freeze clk out nor the two flags after it
+                size_t size = memoryWriter.bytesWritten();
+                buffer[size - 9] = buffer[size - 3];
+            }
+            MemoryReader memoryReader(buffer.data(), buffer.size());
+            VersionedSerializedReader reader([&] (void *data, size_t len) { memoryReader.read(data, len); }, version);
+            static MuxSection b;
+            b.clear();
+            b.read(reader);
+            const auto &m = b.midi();
+            expectEqual(b.resetOnPatternChange(), !latest);
+            expectEqual(b.freezeJumpAhead(), latest);
+            expectTrue(m.busScope() == BusScope::MuxTracks);    // version 58: ext freeze to mux on
+            expectTrue(m.patternIn() == (latest ? PatternPort::Usb : PatternPort::Midi));
+            expectEqual(m.patternInAsPage(), latest);
+            expectEqual(m.songPatternChange(), !latest);
+            expectEqual(m.patternNote(), latest ? 60 : 32);
+            expectTrue(m.hermodOut() == (latest ? PatternPort::Usb : PatternPort::Off));
+            expectEqual(m.hermodChannel(), latest ? 3 : 15);
+            expectEqual(m.octaOutRelease(), 5);
+        }
+
+        project.clear();
+        expectEqual(MuxMidiListModel::conflicts(project).count, 0);
+        midi.setPatternNote(25);
+        auto report = MuxMidiListModel::conflicts(project);
+        expectEqual(report.count, 1);
+        expectEqual((const char *)report.first, "PatNote");
         project.clear();
     }
 

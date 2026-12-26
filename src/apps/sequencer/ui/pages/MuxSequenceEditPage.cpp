@@ -21,8 +21,8 @@ static const ContextMenuModel::Item contextMenuItems[] = {
     { "INIT" },
 };
 
-// quick edit: page + steps 9-16 (clock speed page only: S14 the mux section's own reset measure, S15 freeze mux clk;
-// freeze page: S14 freeze clk out)
+// quick edit: page + steps 9-16 (clock speed page only: S14 the mux section's own reset measure, S15 freeze mux clk,
+// S16 reset on pattern change; freeze page: S14 freeze clk out, S15 freeze return)
 static const MuxSequenceListModel::Item quickEditItems[8] = {
     MuxSequenceListModel::Item::FirstStep,
     MuxSequenceListModel::Item::LastStep,
@@ -31,16 +31,18 @@ static const MuxSequenceListModel::Item quickEditItems[8] = {
     MuxSequenceListModel::Item::ResetMeasure,
     MuxSequenceListModel::Item::MuxResetMeasure,
     MuxSequenceListModel::Item::FreezeMuxClk,
-    MuxSequenceListModel::Item::Last
+    MuxSequenceListModel::Item::ResetOnPatternChange
 };
 
 static MuxSequenceListModel::Item quickEditItem(MuxSequenceEditPage::Kind kind, int index) {
     auto item = quickEditItems[index];
-    if (item == MuxSequenceListModel::Item::MuxResetMeasure && kind == MuxSequenceEditPage::Kind::Freeze) {
-        return MuxSequenceListModel::Item::FreezeClockOut;
-    }
-    if (item == MuxSequenceListModel::Item::FreezeMuxClk && kind != MuxSequenceEditPage::Kind::Clock) {
-        return MuxSequenceListModel::Item::Last;
+    if (kind == MuxSequenceEditPage::Kind::Freeze) {
+        switch (item) {
+        case MuxSequenceListModel::Item::MuxResetMeasure:       return MuxSequenceListModel::Item::FreezeClockOut;
+        case MuxSequenceListModel::Item::FreezeMuxClk:          return MuxSequenceListModel::Item::FreezeReturn;
+        case MuxSequenceListModel::Item::ResetOnPatternChange:  return MuxSequenceListModel::Item::Last;
+        default:                                                break;
+        }
     }
     return item;
 }

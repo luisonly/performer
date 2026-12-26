@@ -249,7 +249,7 @@ TrackEngine::TickResult StochasticEngine::tick(uint32_t tick) {
     } else {
         uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
         uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
-        uint32_t relativeTick = resetDivisor == 0 ? tick : tick % resetDivisor;
+        uint32_t relativeTick = resetDivisor == 0 ? ownTick(tick) : ownTick(tick) % resetDivisor;
 
 
         if (int(_model.project().stepsToStop()) != 0 && int(relativeTick / divisor) == int(_model.project().stepsToStop())) {
@@ -429,7 +429,7 @@ void StochasticEngine::triggerStep(uint32_t tick, uint32_t divisor, bool forNext
     int stepIndex;
 
     uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
-    uint32_t relativeTick = resetDivisor == 0 ? tick : tick % resetDivisor;
+    uint32_t relativeTick = resetDivisor == 0 ? ownTick(tick) : ownTick(tick) % resetDivisor;
     // when clocked by the mux section the interval varies, so steps are counted instead
     uint32_t abstoluteStep = usesMuxClock() ? _muxStepIndex : relativeTick / divisor;
     

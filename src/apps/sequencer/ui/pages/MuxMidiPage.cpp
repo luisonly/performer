@@ -28,6 +28,7 @@ void MuxMidiPage::draw(Canvas &canvas) {
     int row = selectedRow();
     const char *group = MuxMidiListModel::isSendItem(row) ? (mirroring() ? "SEND (MIRROR)" : "SEND") :
                         MuxMidiListModel::isReceiveItem(row) ? "RECEIVE" :
+                        MuxMidiListModel::isPatternItem(row) ? "PATTERN" :
                         MuxMidiListModel::isOctaItem(row) ? (_project.muxSection().midi().octaLoopRisk() ? "OCTA LOOP!" : "OCTA CC48") :
                         "CONFLICTS";
     WindowPainter::drawActiveFunction(canvas, group);

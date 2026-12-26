@@ -173,6 +173,9 @@ enum ProjectVersion {
     // added VelModSection smooth per curve and pattern
     Version58 = 58,
 
+    // added MuxMidiConfig pattern in / hermod+ out / song pattern change, bus scope instead of ext freeze to mux;
+    // MuxSection::resetOnPatternChange, freezeReturn
+    Version59 = 59,
 
     // automatically derive latest version
     Last,

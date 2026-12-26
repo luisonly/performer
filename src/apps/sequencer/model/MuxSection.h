@@ -397,11 +397,110 @@ public:
     void editExtMuxIn(int value, bool shift) { setExtMuxIn(value > 0); }
     void printExtMuxIn(StringBuilder &str) const { str(_extMuxIn ? "On" : "Off"); }
 
-    // the received freeze (and loop length) also freezes the unit's own (internal) mux tracks
-    bool extFreezeToMux() const { return _extFreezeToMux; }
-    void setExtFreezeToMux(bool on) { _extFreezeToMux = on; }
-    void editExtFreezeToMux(int value, bool shift) { setExtFreezeToMux(value > 0); }
-    void printExtFreezeToMux(StringBuilder &str) const { str(_extFreezeToMux ? "On" : "Off"); }
+    // tracks the received freeze / repeat, loop length and reset reach (doc/PATTERN_SYNC_SPEC.md, 5). In MuxSlave the
+    // Mux and Mux Ext tracks always follow them, only All Tracks adds the tracks on their own clock.
+    enum class BusScope : uint8_t {
+        MuxExt,     // Mux Ext tracks only
+        MuxTracks,  // Mux tracks and the clock speed / freeze sequences too
+        AllTracks,  // tracks on their own clock too
+        Last
+    };
+
+    static const char *busScopeName(BusScope scope) {
+        switch (scope) {
+        case BusScope::MuxExt:      return "Mux Ext";
+        case BusScope::MuxTracks:   return "Mux Tracks";
+        case BusScope::AllTracks:   return "All Tracks";
+        case BusScope::Last:        break;
+        }
+        return nullptr;
+    }
+
+    BusScope busScope() const { return _busScope; }
+    void setBusScope(BusScope scope) { _busScope = ModelUtils::clampedEnum(scope); }
+    void editBusScope(int value, bool shift) { setBusScope(ModelUtils::adjustedEnum(busScope(), value)); }
+    void printBusScope(StringBuilder &str) const { str(busScopeName(busScope())); }
+
+    // pattern change (doc/PATTERN_SYNC_SPEC.md, 1 - 3)
+
+    enum class PatternPort : uint8_t {
+        Off,
+        Midi,
+        Usb,
+        Last
+    };
+
+    static const char *patternPortName(PatternPort port) {
+        switch (port) {
+        case PatternPort::Off:  return "Off";
+        case PatternPort::Midi: return "MIDI";
+        case PatternPort::Usb:  return "USB";
+        case PatternPort::Last: break;
+        }
+        return nullptr;
+    }
+
+    // pattern notes: base + 0 .. base + 15 = pattern 1 .. 16, received on the receive channel and sent on the send
+    // port and channel
+    static constexpr int DefaultPatternNote = 32;   // G#1
+    static constexpr int PatternNoteCount = CONFIG_PATTERN_COUNT;
+    static constexpr int PatternNoteMax = 127 - (PatternNoteCount - 1);
+
+    int patternNote() const { return _patternNote; }
+    void setPatternNote(int note) { _patternNote = clamp(note, 0, PatternNoteMax); }
+    void editPatternNote(int value, bool shift) { setPatternNote(patternNote() + value * (shift ? 12 : 1)); }
+    void printPatternNote(StringBuilder &str) const { printNote(str, patternNote()); }
+
+    PatternPort patternIn() const { return PatternPort(_patternIn); }
+    void setPatternIn(PatternPort port) { _patternIn = int(ModelUtils::clampedEnum(port)); }
+    void editPatternIn(int value, bool shift) { setPatternIn(ModelUtils::adjustedEnum(patternIn(), value)); }
+    void printPatternIn(StringBuilder &str) const { str(patternPortName(patternIn())); }
+
+    bool patternInMatches(bool usb) const { return patternIn() == (usb ? PatternPort::Usb : PatternPort::Midi); }
+
+    // received changes: immediate, or like the Pattern page (Pattern Change user setting)
+    bool patternInAsPage() const { return _patternInAsPage; }
+    void setPatternInAsPage(bool on) { _patternInAsPage = on; }
+    void editPatternInAsPage(int value, bool shift) { setPatternInAsPage(value > 0); }
+    void printPatternInAsPage(StringBuilder &str) const { str(_patternInAsPage ? "As Pat Page" : "Immediate"); }
+
+    // a new song slot counts as a pattern change (pattern note, hermod+ program change, reset on pattern change)
+    bool songPatternChange() const { return _songPatternChange; }
+    void setSongPatternChange(bool on) { _songPatternChange = on; }
+    void editSongPatternChange(int value, bool shift) { setSongPatternChange(value > 0); }
+    void printSongPatternChange(StringBuilder &str) const { str(_songPatternChange ? "On" : "Off"); }
+
+    // Squarp Hermod+: a program change selects its sequence. Its manual doesn't say whether program 0 or 1 is SE1.
+    static constexpr int HermodFirstProgram = 0;
+    static constexpr int DefaultHermodChannel = 15; // 0-based
+
+    PatternPort hermodOut() const { return PatternPort(_hermodOut); }
+    void setHermodOut(PatternPort port) { _hermodOut = int(ModelUtils::clampedEnum(port)); }
+    void editHermodOut(int value, bool shift) { setHermodOut(ModelUtils::adjustedEnum(hermodOut(), value)); }
+    void printHermodOut(StringBuilder &str) const { str(patternPortName(hermodOut())); }
+
+    int hermodChannel() const { return _hermodChannel; }
+    void setHermodChannel(int channel) { _hermodChannel = clamp(channel, 0, 15); }
+    void editHermodChannel(int value, bool shift) { setHermodChannel(hermodChannel() + value); }
+    void printHermodChannel(StringBuilder &str) const { printChannel(str, hermodChannel()); }
+
+    // pattern (0-15) of a received note, -1 if it is not a pattern note (control and loop notes win)
+    int inPattern(int note) const {
+        int pattern = note - _patternNote;
+        return pattern >= 0 && pattern < PatternNoteCount && inControl(note) == ControlCount && inLoopLength(note) == 0 ? pattern : -1;
+    }
+
+    // a control or loop note inside the pattern note range: that pattern can't be sent / received
+    bool patternNoteOverlap() const {
+        auto inRange = [this] (int note) { return note >= _patternNote && note < _patternNote + PatternNoteCount; };
+        for (int i = 0; i < ControlCount; ++i) {
+            if (inRange(_inNotes[i]) || inRange(_outNotes[i])) {
+                return true;
+            }
+        }
+        return inRange(_inLoopBaseNote) || inRange(_inLoopBaseNote + LoopNoteCount - 1) ||
+               inRange(_outLoopBaseNote) || inRange(_outLoopBaseNote + LoopNoteCount - 1);
+    }
 
     // ext mux in and mux midi out on the USB port and the same channel: the unit could hear its own notes (DIN in and
     // out are separate jacks, and both are on by default)
@@ -533,11 +632,12 @@ public:
 
 private:
     void clearOcta();
+    void clearPatternSync();
 
     uint8_t _outLoopBaseNote;
     uint8_t _inLoopBaseNote;
     bool _extMuxIn;
-    bool _extFreezeToMux;
+    BusScope _busScope;
     OutSource _outSource;
 
     bool _sendEnabled;
@@ -556,6 +656,13 @@ private:
     uint8_t _octaOutChannel;
     uint8_t _octaOutValue;
     int8_t _octaOutRelease;
+
+    uint8_t _patternNote;
+    uint8_t _patternIn : 2;
+    uint8_t _patternInAsPage : 1;
+    uint8_t _songPatternChange : 1;
+    uint8_t _hermodOut : 2;
+    uint8_t _hermodChannel : 4;
 };
 
 class MuxSection {
@@ -598,6 +705,22 @@ public:
     void editFreezeClockRun(int value, bool shift) { setFreezeClockRun(value > 0); }
     void printFreezeClockRun(StringBuilder &str) const { str(_freezeClockRun ? "Run" : "Stop"); }
 
+    // reset on pattern change (per project, doc/PATTERN_SYNC_SPEC.md, 4): a pattern change restarts every track, both mux
+    // sequences and the VEL / MOD curves, and sends the reset note and RST OUT
+
+    bool resetOnPatternChange() const { return _resetOnPatternChange; }
+    void setResetOnPatternChange(bool on) { _resetOnPatternChange = on; }
+    void editResetOnPatternChange(int value, bool shift) { setResetOnPatternChange(value > 0); }
+    void printResetOnPatternChange(StringBuilder &str) const { str(_resetOnPatternChange ? "On" : "Off"); }
+
+    // freeze return (per project, doc/PATTERN_SYNC_SPEC.md, 5): where tracks continue after a freeze. Jump ahead: where they
+    // would be without it, resume: where it started
+
+    bool freezeJumpAhead() const { return _freezeJumpAhead; }
+    void setFreezeJumpAhead(bool on) { _freezeJumpAhead = on; }
+    void editFreezeJumpAhead(int value, bool shift) { setFreezeJumpAhead(value < 0); }
+    void printFreezeJumpAhead(StringBuilder &str) const { str(_freezeJumpAhead ? "Jump Ahead" : "Resume"); }
+
     // MIDI sync settings (per project)
 
     const MuxMidiConfig &midi() const { return _midi; }
@@ -612,7 +735,9 @@ public:
 
 private:
     uint8_t _resetMeasure = 0;
-    bool _freezeClockRun = false;
+    bool _freezeClockRun : 1;
+    bool _resetOnPatternChange : 1;
+    bool _freezeJumpAhead : 1;
     MuxMidiConfig _midi;
     std::array<MuxClockSequence, SequenceCount> _clockSequences;
     std::array<MuxFreezeSequence, SequenceCount> _freezeSequences;

@@ -46,6 +46,15 @@ public:
     // returns true if a mux reset (reset measure, or received reset note in MuxSlave) happens on this tick
     bool tick(uint32_t tick);
 
+    // a pattern change took effect (doc/PATTERN_SYNC_SPEC.md, 2 - 4), called by the engine before the mux tick.
+    // pattern: the new pattern, different: false if the playing pattern was selected again
+    void patternChanged(int pattern, bool different);
+
+    // tracks on their own clock go back to step 1 on this tick
+    bool trackReset() const { return _trackReset; }
+    // tick the tracks on their own clock count from: transport start (0), or the last pattern reset / received reset
+    uint32_t trackOrigin() const { return _trackOrigin; }
+
     // called every engine update with the elapsed time in seconds (MuxSlave timeout)
     void update(float dt);
 
@@ -62,7 +71,7 @@ public:
     bool receiving() const { return remote() || extIn(); }
     // the received freeze or repeat note is held (and clock notes arrive)
     bool extFrozen() const { return receiving() && remoteFrozen() && !_remoteTimedOut; }
-    // a received reset note was applied on this tick (MuxSlave: same as tick()'s result)
+    // a received reset note or a pattern reset was applied on this tick (MuxSlave: same as tick()'s result)
     bool extReset() const { return _extReset; }
 
     // per track: remoteTrack = the track follows the received notes (any mux track in MuxSlave, Mux Ext tracks with
@@ -209,6 +218,8 @@ private:
     // mux midi out
     bool sendEnabled() const { return _model.project().muxSection().midi().sendsInternal(remote()); }
     void tickMidi(bool muxReset);
+    void releaseShortNotes();
+    void sendReset(uint32_t offTicks);
     void noteOn(MuxMidiConfig::Control control);
     void noteOff(MuxMidiConfig::Control control);
     void allNotesOff();
@@ -261,7 +272,7 @@ private:
 
     // internal freeze: includeOcta = octa freeze in counts, includeExt = the received freeze counts (ext freeze to mux)
     bool localFrozen(bool includeOcta, bool includeExt) const;
-    bool extFreezeToMuxActive() const { return !remote() && _model.project().muxSection().midi().extFreezeToMux() && extFrozen(); }
+    bool extFreezeToMuxActive() const { return !remote() && _model.project().muxSection().midi().busScope() != MuxMidiConfig::BusScope::MuxExt && extFrozen(); }
 
     // CLK OUT: the unit's own freeze sources stop it (freeze clk out: Stop), the received freeze note stops it
     bool ownFreezeStopsClock() const;
@@ -329,6 +340,12 @@ private:
     uint32_t _loopNoteGeneration = 0;
     void sendLoopNote(int length, uint32_t offTicks);
     void loopNoteOff();
+
+    // pattern reset: applied on the next tick. Reset points of the mux sequences and of the tracks on their own clock
+    bool _patternResetPending = false;
+    bool _trackReset = false;
+    uint32_t _muxOrigin = 0;
+    uint32_t _trackOrigin = 0;
 
     // MuxSlave state
     static constexpr uint8_t MaxPendingPulses = 8;

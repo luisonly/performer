@@ -252,6 +252,12 @@ void ArpTrackEngine::restart() {
     resetMuxClock();
     _sequenceState.reset();
     _currentStep = -1;
+    // back to the first note
+    _stepIndex = -1;
+    _noteIndex = 0;
+    _octave = 0;
+    _octaveDirection = 0;
+    _skips = 0;
 }
 
 TrackEngine::TickResult ArpTrackEngine::tick(uint32_t tick) {
@@ -299,7 +305,7 @@ TrackEngine::TickResult ArpTrackEngine::tick(uint32_t tick) {
             divisor = _arpeggiator.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
         }
         uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
-        uint32_t relativeTick = resetDivisor == 0 ? tick : tick % resetDivisor;
+        uint32_t relativeTick = resetDivisor == 0 ? ownTick(tick) : ownTick(tick) % resetDivisor;
 
         if (int(_model.project().stepsToStop()) != 0 && int(relativeTick / divisor) == int(_model.project().stepsToStop())) {
             _engine.clockStop();
@@ -811,7 +817,7 @@ void ArpTrackEngine::advanceStep() {
     auto &sequence = *_sequence;
     uint32_t divisor = sequence.divisor() * (CONFIG_PPQN / CONFIG_SEQUENCE_PPQN);
     uint32_t resetDivisor = sequence.resetMeasure() * _engine.measureDivisor();
-    uint32_t relativeTick = resetDivisor == 0 ? _engine.tick() : _engine.tick() % resetDivisor;
+    uint32_t relativeTick = resetDivisor == 0 ? ownTick(_engine.tick()) : ownTick(_engine.tick()) % resetDivisor;
     int absoluteStep = int(relativeTick / divisor);
 
     auto mode = _arpeggiator.mode();

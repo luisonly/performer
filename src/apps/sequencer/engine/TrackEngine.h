@@ -138,6 +138,9 @@ public:
     int fillAmount() const { return _trackState.fillAmount(); }
 
 protected:
+    // tracks on their own clock: ticks since transport start or the last pattern reset
+    uint32_t ownTick(uint32_t tick) const;
+
     // mux clock (see doc/mux section spec.md, 5.2 - 5.4)
 
     enum class MuxStep {
