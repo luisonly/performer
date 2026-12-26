@@ -33,7 +33,7 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
         _muxCounter = 0;
         _muxStarted = true;
         ++_muxSteps;
-        return muxEngine.trackFrozen(MuxEngine::Follow::Received) ? MuxStep::Hold : MuxStep::Advance;
+        return muxFrozen() ? MuxStep::Hold : MuxStep::Advance;
     }
 
     if (_muxStarted && ++_muxCounter < _muxInterval) {
@@ -43,11 +43,12 @@ TrackEngine::MuxStep TrackEngine::muxTick() {
     _muxCounter = 0;
     _muxStarted = true;
     ++_muxSteps;
-    return muxEngine.trackFrozen(MuxEngine::Follow::Internal) ? MuxStep::Hold : MuxStep::Advance;
+    return muxFrozen() ? MuxStep::Hold : MuxStep::Advance;
 }
 
+// linked tracks take the freeze sources of the track they link to, like its clock and position
 bool TrackEngine::muxFrozen() const {
-    return _engine.muxEngine().trackFrozen(follow(*this));
+    return _engine.muxEngine().trackFrozen(follow(*this), loopTrack()._track.freezeSources());
 }
 
 bool TrackEngine::freezeJumpAhead() const {
@@ -69,11 +70,16 @@ bool TrackEngine::muxHoldAhead(const SequenceState &state, uint8_t stageRepeat) 
 }
 
 int TrackEngine::muxLoopLength() const {
-    return _engine.muxEngine().trackLoopLength(follow(*this));
+    return _engine.muxEngine().trackLoopLength(follow(*this), loopTrack()._track.freezeSources());
+}
+
+uint8_t TrackEngine::muxLoopGeneration() const {
+    const auto &track = loopTrack()._track;
+    return _engine.muxEngine().trackLoopGeneration(track.trackIndex(), follow(*this), track.freezeSources());
 }
 
 TrackEngine::LoopStep TrackEngine::muxLoopHold(SequenceState &state, int loopLength, bool canStart, uint8_t stageRepeat) {
-    uint32_t generation = _engine.muxEngine().trackLoopGeneration(follow(*this));
+    uint8_t generation = muxLoopGeneration();
     loopLength = clamp(loopLength, 1, LoopHistorySize);
 
     if (!_loop.active) {

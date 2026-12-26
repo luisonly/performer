@@ -114,6 +114,9 @@ public:
         return _track.followsMuxExt();
     }
 
+    // see MuxEngine::trackLoopGeneration(), also called by the mux engine on every tick
+    uint8_t muxLoopGeneration() const;
+
     // true if this track follows the received mux notes: any mux track in MuxSlave, Mux Ext tracks otherwise
     // (doc/STUTTER_LOOP_SPEC.md, 7)
     bool usesRemoteMux() const;
@@ -177,7 +180,7 @@ protected:
         uint8_t length = 0;         // steps in the loop (1 = hold the step at start)
         uint8_t pos = 0;            // loop position played last
         uint16_t pass = 0;          // current pass, 1 = first
-        uint32_t generation = 0;    // MuxEngine::loopGeneration() the loop belongs to
+        uint32_t generation = 0;    // muxLoopGeneration() the loop belongs to
         SequenceState returnState;  // position when the loop started: the track continues after it
         uint8_t returnStageRepeat = 1;
         bool ahead = false;         // jump ahead: returnState keeps moving while frozen, also in a classic freeze

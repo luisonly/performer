@@ -3957,7 +3957,7 @@ UNIT_TEST("MuxEngine") {
         });
         h.engine().muxEngine().setStutter(0);
         for (const auto &e : h.midi.events) {
-            if (e.port == 0 && e.message.isNoteOn() && e.message.velocity() > 0 && e.message.note() != 13) {
+            if (e.port == 0 && e.message.isNoteOn() && e.message.velocity() > 0 && e.message.note() != 13 && e.message.note() != 16) {
                 order.push_back({ e.tick, e.message.note() });
             }
         }
@@ -4448,6 +4448,7 @@ UNIT_TEST("MuxEngine") {
 
     // doc/VEL_MOD_SHAPES_DIV_SPEC.md, 7: freeze (CLK OUT stops) and repeat (CLK OUT keeps running)
     constexpr int RepeatNote = 48;
+    constexpr int Frz2Note = 16;
     // note ons / offs other than clock notes on a port: note, negative for an off
     auto heldNotes = [&] (const Harness &h, int port) {
         std::vector<int> result;
@@ -4505,7 +4506,7 @@ UNIT_TEST("MuxEngine") {
         printInts("beat repeat notes", notes);
         std::vector<int> held;
         for (int n : notes) if (std::abs(n) == FreezeNote || std::abs(n) == RepeatNote || n > 0) held.push_back(n);
-        expectTrue(held == std::vector<int>({ 26, RepeatNote, 28, FreezeNote, -RepeatNote, 26, RepeatNote, -FreezeNote, -RepeatNote }));
+        expectTrue(held == std::vector<int>({ 26, RepeatNote, 28, FreezeNote, Frz2Note, -RepeatNote, 26, RepeatNote, -FreezeNote, -RepeatNote }));
     }
 
     CASE("freeze clk out: Stop (default) / Run for the freeze sequence, manual, octa and stutter; octa out unchanged") {
@@ -5351,6 +5352,224 @@ UNIT_TEST("MuxEngine") {
                 // held steps are retriggered
                 expectTrue(gate.rises.size() >= 12);
             }
+        }
+        h.project().clear();
+        h.simulator->wait(20);
+    }
+
+    // doc/FRZ2_NORST_SPEC.md
+    typedef MuxMidiConfig::Frz2Send Frz2Send;
+    typedef Track::FreezeSource FrzSource;
+    enum Keys { StutterKey, RepeatKey, EncoderKey };
+
+    CASE("frz2 send: which freezes also send note 16, with freeze or repeat, one loop note, same tick on and off") {
+        for (auto send : { Frz2Send::Off, Frz2Send::ClkStopKeys, Frz2Send::AllKeys }) {
+            for (bool run : { false, true }) {
+                for (int key : { StutterKey, RepeatKey, EncoderKey }) {
+                    Harness &h = midiHarness();
+                    auto &section = h.project().muxSection();
+                    section.midi().setFrz2Send(send);
+                    section.setFreezeClockRun(run);
+                    h.simulator->wait(5);
+                    h.midi.events.clear();
+                    auto set = [&] (bool on) {
+                        auto &mux = h.engine().muxEngine();
+                        if (key == StutterKey) mux.setStutter(on ? 3 : 0);
+                        if (key == RepeatKey) mux.setBeatRepeat(on ? 3 : 0);
+                        if (key == EncoderKey) mux.setManualFreeze(on);
+                    };
+                    h.run(48 * 9, [&] (uint32_t tick) {
+                        if (tick == 200) set(true);
+                        if (tick == 330) set(false);
+                    });
+                    set(false);
+                    bool stops = key != RepeatKey && !run;
+                    bool frz2 = send == Frz2Send::AllKeys || (send == Frz2Send::ClkStopKeys && stops);
+                    int held = stops ? FreezeNote : RepeatNote;
+                    int loop = key == EncoderKey ? 24 : 26;
+                    auto expected = frz2 ? Steps({ loop, held, Frz2Note, -loop, -Frz2Note, -held }) : Steps({ loop, held, -loop, -held });
+                    expectSame(heldNotes(h, 0), expected, "frz2 notes", int(send) * 100 + run * 10 + key);
+                    if (frz2) {
+                        expectTrue(h.midi.ticks(true, Frz2Note) == h.midi.ticks(true, held));
+                        expectTrue(h.midi.ticks(false, Frz2Note) == h.midi.ticks(false, held));
+                    }
+                }
+            }
+        }
+    }
+
+    CASE("frz2 send: the freeze sequence and octa freeze never send it; a stutter on top of the sequence adds it only while held") {
+        Harness &h = midiHarness();
+        h.project().muxSection().midi().setFrz2Send(Frz2Send::AllKeys);
+        h.project().muxSection().midi().setOctaInEnabled(true);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        for (int i = 4; i < 10; ++i) { freeze.setStep(i, true); freeze.setLoop(i, 2); }
+        h.run(48 * 15, [&] (uint32_t tick) {
+            if (tick == 250) h.engine().muxEngine().setStutter(4);
+            if (tick == 350) h.engine().muxEngine().setStutter(0);
+            if (tick == 560) h.simulator->sendMidi(0, MidiMessage::makeControlChange(10, 48, 127));
+            if (tick == 640) h.simulator->sendMidi(0, MidiMessage::makeControlChange(10, 48, 0));
+        });
+        std::vector<int> held;
+        for (int n : heldNotes(h, 0)) if (std::abs(n) == FreezeNote || std::abs(n) == Frz2Note || n > 0) held.push_back(n);
+        expectSame(held, Steps({ 25, FreezeNote, 27, Frz2Note, -Frz2Note, 25, -FreezeNote, 24, FreezeNote, -FreezeNote }), "sequence", 0);
+    }
+
+    CASE("frz2 received: per track Ext Frz / Ext Frz2, both notes are one freeze, clk out, not sent back") {
+        auto note = [] (int n, bool on) { return on ? MidiMessage::makeNoteOn(14, n, 127) : MidiMessage::makeNoteOff(14, n); };
+        Harness &h = harness();
+        // tracks 1 - 4: both, only frz2, only frz, none; 1 and 2 on their own clock too
+        for (auto clock : { Track::ClockSource::Mux, Track::ClockSource::Track }) {
+            for (int kind = 0; kind < 3; ++kind) {      // frz2 + freeze, freeze only, freeze then frz2 released later
+                extSetup(h, true, true);
+                h.project().muxSection().midi().setBusScope(MuxMidiConfig::BusScope::AllTracks);
+                h.project().muxSection().setFreezeJumpAhead(true);
+                for (int t = 0; t < 4; ++t) {
+                    auto &track = h.project().track(t);
+                    track.setClockSource(clock);
+                    track.setFreezeSource(FrzSource::Ext, t == 0 || t == 2);
+                    track.setFreezeSource(FrzSource::Ext2, t == 0 || t == 1);
+                }
+                h.simulator->wait(10);
+                h.midi.events.clear();
+                std::vector<std::pair<uint32_t, MidiMessage>> feed = {
+                    { 250, note(25, true) }, { 251, note(25, false) }, { 252, note(FreezeNote, true) } };
+                if (kind != 1) feed.push_back({ 252, note(Frz2Note, true) });
+                feed.push_back({ 425, note(FreezeNote, false) });
+                if (kind != 1) feed.push_back({ kind == 0 ? 425u : 520u, note(Frz2Note, false) });
+                std::vector<int> steps[4];
+                extRun(h, 48 * 14, feed, [&] (uint32_t tick) {
+                    if (tick % 48 == 40) for (int t = 0; t < 4; ++t) steps[t].push_back(h.trackEngine(t).as<NoteTrackEngine>().currentStep());
+                });
+                const Steps plain = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+                const Steps looped = { 0, 1, 2, 3, 4, 5, 4, 5, 4, 9, 10, 11, 12, 13 };
+                const Steps longer = { 0, 1, 2, 3, 4, 5, 4, 5, 4, 5, 4, 11, 12, 13 };
+                int at = int(clock) * 10 + kind;
+                expectSame(steps[0], kind == 2 ? longer : looped, "both", at);
+                expectSame(steps[1], kind == 0 ? looped : kind == 1 ? plain : longer, "only frz2", at);
+                expectSame(steps[2], looped, "only frz", at);
+                expectSame(steps[3], plain, "none", at);
+                expectTrue(h.midi.ticks(true, FreezeNote, 15, 1).empty() && h.midi.ticks(true, Frz2Note, 15, 1).empty());
+            }
+        }
+
+        // clk out: frz2 stops it like freeze, unless a repeat note is held with it
+        for (int held : { FreezeNote, RepeatNote, 0 }) {
+            extSetup(h, true, true);
+            h.dio.edges.clear();
+            std::vector<std::pair<uint32_t, MidiMessage>> feed;
+            if (held) feed.push_back({ 250, note(held, true) });
+            feed.push_back({ 250, note(Frz2Note, true) });
+            feed.push_back({ 595, note(Frz2Note, false) });
+            if (held) feed.push_back({ 595, note(held, false) });
+            extRun(h, 48 * 15, feed);
+            expectEqual(clockRises(h, 260, 590), size_t(held == RepeatNote ? 7 : 0));
+        }
+        h.project().clear();
+        h.simulator->wait(20);
+    }
+
+    CASE("freeze sources: each switch lets its own freezes through, on the mux clock and the track's own; clk out, notes unchanged") {
+        enum What { Sequence, Route, Stutter, Repeat, Manual, Octa };
+        for (int what : { Sequence, Route, Stutter, Repeat, Manual, Octa }) {
+            Harness &h = midiHarness();
+            auto &section = h.project().muxSection();
+            section.setFreezeJumpAhead(true);
+            section.midi().setOctaInEnabled(true);
+            auto source = what <= Route ? FrzSource::Int : what <= Manual ? FrzSource::Manual : FrzSource::Ext;
+            // odd tracks: this source off, even tracks: only this source on. 5 - 8 on their own clock
+            for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) {
+                auto &track = h.project().track(t);
+                track.setClockSource(t < 4 ? Track::ClockSource::Mux : Track::ClockSource::Track);
+                for (int i = 0; i < int(FrzSource::Last); ++i) track.setFreezeSource(FrzSource(i), (FrzSource(i) == source) == (t % 2 == 1));
+            }
+            if (what == Sequence) for (int i = 5; i < 9; ++i) section.freezeSequence(0).setStep(i, true);
+            if (what == Route) {
+                auto &route = h.project().routing().route(0);
+                route.setTarget(Routing::Target::MuxFreeze);
+                route.setTracks(1);
+                route.setSource(Routing::Source::CvIn1);
+                h.simulator->setAdc(0, 0.f);
+            }
+            // clock speed held by every freeze, whatever the tracks do
+            section.clockSequence(0).setFreezeMuxClk(true);
+            h.simulator->wait(20);
+            h.midi.events.clear();
+            std::vector<int> steps[CONFIG_TRACK_COUNT];
+            h.run(48 * 13, [&] (uint32_t tick) {
+                bool on = tick == 48 * 5 - 20, off = tick == 48 * 9 - 20;
+                if (on || off) {
+                    auto &mux = h.engine().muxEngine();
+                    if (what == Route) h.simulator->setAdc(0, on ? 5.f : 0.f);
+                    if (what == Stutter) mux.setStutter(on ? 1 : 0);
+                    if (what == Repeat) mux.setBeatRepeat(on ? 1 : 0);
+                    if (what == Manual) mux.setManualFreeze(on);
+                    if (what == Octa) h.simulator->sendMidi(0, MidiMessage::makeControlChange(10, 48, on ? 127 : 0));
+                }
+                if (tick % 48 == 24) for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) steps[t].push_back(h.trackEngine(t).as<NoteTrackEngine>().currentStep());
+            });
+            const Steps plain = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+            const Steps held = { 0, 1, 2, 3, 4, 4, 4, 4, 4, 9, 10, 11, 12 };
+            for (int t = 0; t < CONFIG_TRACK_COUNT; ++t) expectSame(steps[t], t % 2 ? held : plain, "source", what * 10 + t);
+            expectEqual(h.midi.ticks(true, what == Repeat ? RepeatNote : FreezeNote).size(), size_t(1));
+        }
+        harness().project().clear();
+        harness().simulator->wait(20);
+    }
+
+    CASE("freeze sources: a track that ignores a stutter keeps the sequence's loop; linked tracks use the settings of their source") {
+        Harness &h = midiHarness();
+        h.project().muxSection().setFreezeJumpAhead(true);
+        auto &freeze = h.project().muxSection().freezeSequence(0);
+        for (int i = 5; i < 11; ++i) { freeze.setStep(i, true); freeze.setLoop(i, 3); }
+        h.project().track(1).setFreezeSource(FrzSource::Manual, false);
+        h.project().track(2).setLinkTrack(1);
+        h.project().track(3).setFreezeSource(FrzSource::Int, false);
+        h.project().track(4).setLinkTrack(0);
+        for (auto s : { FrzSource::Int, FrzSource::Manual }) h.project().track(4).setFreezeSource(s, false);
+        h.simulator->wait(20);
+        std::vector<int> steps[5];
+        h.run(48 * 13, [&] (uint32_t tick) {
+            if (tick == 48 * 7 - 20) h.engine().muxEngine().setStutter(1);
+            if (tick == 48 * 9 - 20) h.engine().muxEngine().setStutter(0);
+            if (tick % 48 == 24) for (int t = 0; t < 5; ++t) steps[t].push_back(h.trackEngine(t).as<NoteTrackEngine>().currentStep());
+        });
+        const Steps loop = { 0, 1, 2, 3, 4, 2, 3, 4, 2, 3, 4, 11, 12 };
+        expectSame(steps[1], loop, "manual off", 0);
+        expectSame(steps[2], loop, "linked to it", 0);
+        expectSame(steps[3], Steps({ 0, 1, 2, 3, 4, 5, 6, 6, 6, 9, 10, 11, 12 }), "sequence off", 0);
+        expectTrue(steps[0] != loop);
+        expectSame(steps[4], steps[0], "linked to track 1", 0);
+        h.project().clear();
+        h.simulator->wait(20);
+    }
+
+    CASE("frz2 chain A -> B -> C: a stutter on A reaches C through B's mirror once; Ext Frz off, Ext Frz2 on follows it") {
+        Harness &h = midiHarness();
+        h.run(48 * 14, [&] (uint32_t tick) {
+            if (tick == 250) h.engine().muxEngine().setStutter(2);
+            if (tick == 440) h.engine().muxEngine().setStutter(0);
+        });
+        auto feed = h.midi.events;
+        for (int unit = 0; unit < 2; ++unit) {
+            h.project().clear();
+            h.setupNoteTracks();
+            h.project().clockSetup().setMode(ClockSetup::Mode::MuxSlave);
+            h.project().track(1).setFreezeSource(FrzSource::Ext, false);
+            h.project().track(2).setFreezeSource(FrzSource::Ext2, false);
+            h.project().track(3).setFreezeSource(FrzSource::Ext, false);
+            h.project().track(3).setFreezeSource(FrzSource::Ext2, false);
+            h.simulator->wait(20);
+            h.midi.events.clear();
+            std::vector<int> steps[4];
+            h.runSlave(feed, 48 * 13, [&] (uint32_t tick) {
+                if (tick % 48 == 40) for (int t = 0; t < 4; ++t) steps[t].push_back(h.trackEngine(t).as<NoteTrackEngine>().currentStep());
+            });
+            for (int t = 0; t < 3; ++t) expectSame(Steps(steps[t].begin(), steps[t].begin() + 12), Steps({ 0, 1, 2, 3, 4, 5, 4, 5, 4, 5, 10, 11 }), "chain", unit * 10 + t);
+            expectSame(Steps(steps[3].begin(), steps[3].begin() + 12), Steps({ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }), "chain", unit * 10 + 3);
+            expectEqual(h.midi.ticks(true, Frz2Note).size(), size_t(1));
+            expectEqual(h.midi.ticks(false, Frz2Note).size(), size_t(1));
+            feed = h.midi.events;
         }
         h.project().clear();
         h.simulator->wait(20);
